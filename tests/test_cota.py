@@ -3278,4 +3278,94 @@ def test_presupuesto_independiente_y_integracion_opcional_gestion():
     assert "fases_sel_nuevo" not in vm_code
 
 
+def test_importar_presupuesto_desde_pdf():
+    import io
+    import streamlit as st
+    from fpdf import FPDF
+    from cota.cotizacion import (
+        exportar_presupuesto_pdf,
+        parsear_cotizacion_venti,
+        parsear_presupuesto_flexible,
+    )
+    from cota.db import COLS_P_INFO, COLS_PROY, COLS_TASKS
+
+    # 1. Round-trip con un PDF exportado por el propio COTA
+    proy = "Casa PDF Test"
+    st.session_state["proyectos"] = pd.DataFrame([{
+        c: ("" if c not in ("Presupuesto", "Utilidades", "GG_Presupuesto", "Honorarios_Diseno") else 0.0)
+        for c in COLS_PROY
+    }])
+    st.session_state["proyectos"].at[0, "Nombre"] = proy
+    st.session_state["proyectos"].at[0, "Cliente"] = "Cliente PDF"
+    st.session_state["proyectos"].at[0, "TC_Presupuesto"] = 3.42
+    st.session_state["proyectos"].at[0, "GG_Pct"] = 2.0
+    st.session_state["proyectos"].at[0, "Utilidades_Pct"] = 15.0
+    st.session_state["proyectos"].at[0, "Incluir_IGV"] = False
+    st.session_state["partidas"] = pd.DataFrame([
+        {"Proyecto": proy, "Nombre_Partida": "01. Obras Civiles"},
+        {"Proyecto": proy, "Nombre_Partida": "02. Carpintería"},
+    ])
+    st.session_state["p_info"] = pd.DataFrame([
+        {"Proyecto": proy, "Nombre_Partida": "01. Obras Civiles", "Monto_Pactado": 3500.0},
+        {"Proyecto": proy, "Nombre_Partida": "02. Carpintería", "Monto_Pactado": 4200.0},
+    ])
+    st.session_state["tasks"] = pd.DataFrame([
+        {
+            "Proyecto": proy, "Partida": "01. Obras Civiles", "Orden": 1, "Codigo_Item": "1.01",
+            "Tarea": "1.01 Demolición de tabique", "Moneda": "Soles", "Unidad": "glb",
+            "Metrado": 1.0, "Valor_Unitario": 3500.0, "Presupuesto": 3500.0,
+        },
+        {
+            "Proyecto": proy, "Partida": "02. Carpintería", "Orden": 1, "Codigo_Item": "2.01",
+            "Tarea": "2.01 Mueble de cocina en melamina", "Moneda": "Soles", "Unidad": "m2",
+            "Metrado": 6.0, "Valor_Unitario": 700.0, "Presupuesto": 4200.0,
+        },
+    ])
+
+    pdf_bytes = exportar_presupuesto_pdf(proy)
+    assert pdf_bytes[:4] == b"%PDF"
+
+    parsed_flex = parsear_presupuesto_flexible(pdf_bytes, tc_default=3.42)
+    assert len(parsed_flex["partidas"]) == 2
+    assert parsed_flex["subtotal_casco"] == 7700.0
+
+    parsed_std = parsear_cotizacion_venti(pdf_bytes)
+    assert len(parsed_std["partidas"]) == 2
+    assert parsed_std["subtotal_casco"] == 7700.0
+
+    # 2. PDF externo típico con partidas, ítems, unidades y precios
+    pdf_ext = FPDF()
+    pdf_ext.add_page()
+    pdf_ext.set_font("Helvetica", size=10)
+    lineas_ext = [
+        "Proyecto: Remodelacion Sala",
+        "Cliente: Juan Perez",
+        "TC: 3.50",
+        "Item   Descripcion   Unidad   Metrado   P.U.   Parcial",
+        "1   OBRAS PRELIMINARES   S/ 2,000.00",
+        "1.01   Proteccion de pisos   m2   40.00   25.00   1,000.00",
+        "1.02   Eliminacion de desmonte   glb   1.00   1,000.00   1,000.00",
+        "2   PINTURA   S/ 1,500.00",
+        "2.01   Pintura latex en muros   m2   50.00   30.00   1,500.00",
+        "Gastos generales   2%   S/ 70.00",
+        "Utilidades   15%   S/ 600.00",
+        "TOTAL   S/ 4,170.00",
+    ]
+    for ln in lineas_ext:
+        pdf_ext.cell(0, 7, ln, ln=True)
+    ext_bytes = bytes(pdf_ext.output())
+
+    buf_ext = io.BytesIO(ext_bytes)
+    buf_ext.name = "presupuesto_externo.pdf"
+    parsed_ext = parsear_presupuesto_flexible(buf_ext, tc_default=3.50)
+    assert len(parsed_ext["partidas"]) == 2
+    assert parsed_ext["subtotal_casco"] == 3500.0
+    assert sum(len(p["tareas"]) for p in parsed_ext["partidas"]) == 3
+
+    # 3. Cableado en UI (views_project.py acepta .pdf)
+    with open("D:/cota-app/cota/ui/views_project.py", "r", encoding="utf-8") as f_vp:
+        vp_code = f_vp.read()
+    assert 'type=["xlsx", "xls", "csv", "pdf"]' in vp_code
+
+
 

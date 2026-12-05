@@ -2932,7 +2932,7 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 st.markdown("##### 📥 Importar Presupuesto")
                 st.caption(
                     "Pega directamente una tabla de presupuesto (con columnas como *Partida, Tarea / Sub-partida, Unidad, Metraje, Valor Unitario, Valor Parcial*) "
-                    "o sube un archivo `.xlsx` / `.csv`. El sistema la transformará automáticamente al formato oficial de COTA."
+                    "o sube un archivo `.xlsx` / `.csv` / `.pdf`. El sistema la transformará automáticamente al formato oficial de COTA."
                 )
             with ci_2:
                 if st.button("✖ Cerrar", key=f"btn_close_imp_ppto_{proy_name}", use_container_width=True):
@@ -2942,7 +2942,7 @@ def _render_tab_presupuesto(proy_name, proy_data):
             fuente_imp = st.radio(
                 "Método de importación:",
                 options=["texto", "archivo"],
-                format_func=lambda x: "📋 Pegar Tabla" if x == "texto" else "📁 Subir archivo (.xlsx / .xls / .csv)",
+                format_func=lambda x: "📋 Pegar Tabla" if x == "texto" else "📁 Subir archivo (.xlsx / .xls / .csv / .pdf)",
                 horizontal=True,
                 key=f"rad_fuente_ppto_{proy_name}",
             )
@@ -2967,12 +2967,17 @@ def _render_tab_presupuesto(proy_name, proy_data):
                     parsed_imp = parsear_presupuesto_flexible(txt_spark, tc_default=float(params["tc"]))
             else:
                 up_f_ppto = st.file_uploader(
-                    "Selecciona el archivo (.xlsx, .xls, .csv):",
-                    type=["xlsx", "xls", "csv"],
+                    "Selecciona el archivo (.xlsx, .xls, .csv, .pdf):",
+                    type=["xlsx", "xls", "csv", "pdf"],
                     key=f"up_f_ppto_in_{proy_name}",
                 )
                 if up_f_ppto is not None:
                     parsed_imp = parsear_presupuesto_flexible(up_f_ppto, tc_default=float(params["tc"]))
+                    if not (parsed_imp and parsed_imp.get("partidas")):
+                        st.warning(
+                            "⚠️ No se detectaron partidas ni tareas en el archivo. "
+                            "Si subiste un PDF escaneado como imagen (sin texto seleccionable), conviértelo primero a Excel/PDF con texto o pega la tabla directamente."
+                        )
 
             if parsed_imp is not None and parsed_imp.get("partidas"):
                 n_p_det = len(parsed_imp["partidas"])

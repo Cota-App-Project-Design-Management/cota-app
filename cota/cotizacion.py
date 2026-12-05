@@ -3715,6 +3715,289 @@ def _classify_item_code(raw_val) -> tuple:
     return None, None, None
 
 
+_UNIDADES_PDF_VALIDAS = {
+    "glb", "global", "und", "u", "unid", "unidad", "m", "m2", "m²", "m3", "m³",
+    "ml", "kg", "pto", "ptos", "pza", "juego", "jgo", "paq", "rollo", "bolsa",
+    "est", "mes", "dia", "día", "dias", "días", "hr", "hrs", "lt", "l", "gln",
+    "caja", "pl", "p2",
+}
+
+
+def _parsear_cola_numerica_linea_pdf(texto: str) -> dict:
+    """Extrae desde la derecha moneda, unidad, metrado, valor unitario y valor parcial de una línea PDF."""
+    rest = re.sub(r"\s+", " ", safe_str(texto)).strip()
+    mix_str = ""
+    m_mix = re.search(r"\s+(\d+(?:[.,]\d+)?%)\s*$", rest)
+    if m_mix:
+        mix_str = m_mix.group(1)
+        rest = rest[:m_mix.start()].strip()
+
+    nums_rev = []
+    moneda_detectada = ""
+    re_num_tail = re.compile(
+        r"(?:^|\s)(?P<curr>S/\.?|US\$|USD|PEN|\$)?\s*(?P<num>\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s*$",
+        flags=re.IGNORECASE,
+    )
+    for _ in range(4):
+        m_n = re_num_tail.search(rest)
+        if not m_n:
+            break
+        curr_tok = safe_str(m_n.group("curr")).strip().upper()
+        num_tok = safe_str(m_n.group("num")).strip()
+        if curr_tok:
+            if any(k in curr_tok for k in ["$", "USD"]):
+                moneda_detectada = "Dólares"
+            elif not moneda_detectada:
+                moneda_detectada = "Soles"
+        val_f, _ = _parse_number_or_pct(num_tok, 0.0)
+        nums_rev.append((val_f, bool(curr_tok)))
+        rest = rest[:m_n.start()].strip()
+        if len(nums_rev) >= 3:
+            break
+
+    nums = list(reversed(nums_rev))
+    unidad = ""
+    for _ in range(2):
+        toks = rest.rsplit(" ", 1)
+        if len(toks) < 2:
+            break
+        last_w = toks[1].strip().rstrip(".").lower()
+        if not unidad and last_w in _UNIDADES_PDF_VALIDAS:
+            unidad = toks[1].strip().rstrip(".")
+            rest = toks[0].strip()
+            continue
+        if last_w in ("soles", "pen", "s/", "s/.", "dólares", "dolares", "usd", "us$", "$"):
+            moneda_detectada = "Dólares" if any(k in last_w for k in ["dolar", "dólar", "usd", "$"]) else "Soles"
+            rest = toks[0].strip()
+            continue
+        break
+
+    met = ""
+    vu = ""
+    vp = ""
+    vals = [v for v, _ in nums]
+    if len(vals) >= 3:
+        met, vu, vp = vals[-3], vals[-2], vals[-1]
+    elif len(vals) == 2:
+        v1, v2 = vals[0], vals[1]
+        if abs(v1 - v2) < 1e-6 or nums[0][1]:
+            met, vu, vp = 1.0, v1, v2
+        else:
+            met = v1 if v1 > 0 else 1.0
+            vp = v2
+            vu = round(v2 / met, 2) if met > 0 else v2
+    elif len(vals) == 1:
+        met, vu, vp = 1.0, vals[0], vals[0]
+
+    return {
+        "descripcion": rest.strip(),
+        "moneda": moneda_detectada or "Soles",
+        "unidad": unidad or "glb",
+        "metrado": met,
+        "valor_unitario": vu,
+        "valor_parcial": vp,
+        "mix": mix_str,
+        "tiene_montos": bool(vals),
+    }
+
+
+def _parsear_texto_presupuesto_pdf(texto_completo: str) -> tuple[list, int]:
+    """Convierte texto extraído de un PDF de presupuesto a filas tabulares compatibles con COTA."""
+    if not texto_completo or not texto_completo.strip():
+        return [], 0
+
+    meta_rows = []
+    body_rows = []
+    footer_rows = []
+    in_footer = False
+    n_tareas = 0
+
+    raw_lines = [ln.strip() for ln in texto_completo.splitlines() if ln and ln.strip()]
+    for ln in raw_lines:
+        ln_norm = re.sub(r"\s+", " ", ln).strip()
+        ln_low = ln_norm.lower()
+
+        # Ignorar cabeceras de tabla repetidas y numeración de página
+        if re.match(r"^p[aá]gina\s+\d+", ln_low):
+            continue
+        if ("descrip" in ln_low and any(k in ln_low for k in ["unidad", "metrado", "unitario", "parcial", "moneda"])):
+            continue
+        if ln_low.startswith("notas") and ("presupuesto" in ln_low or "condiciones" in ln_low or in_footer):
+            if in_footer:
+                break
+            continue
+
+        # Metadatos del encabezado (Proyecto, Cliente, Fecha, TC)
+        if not body_rows:
+            m_proy = re.match(r"^proyecto\s*:\s*(.+)$", ln_norm, flags=re.IGNORECASE)
+            if m_proy:
+                val_p = re.split(r"\s+(?:fecha|tc)\s*:", m_proy.group(1), flags=re.IGNORECASE)[0].strip()
+                if val_p:
+                    meta_rows.append(["", "Proyecto:", val_p])
+            m_cli = re.match(r"^cliente\s*:\s*(.+)$", ln_norm, flags=re.IGNORECASE)
+            if m_cli:
+                val_c = re.split(r"\s+(?:fecha|tc)\s*:", m_cli.group(1), flags=re.IGNORECASE)[0].strip()
+                if val_c:
+                    meta_rows.append(["", "Cliente:", val_c])
+            m_tc = re.search(r"(?:^|\s)(?:t\.?c\.?|tipo\s+de\s+cambio)\s*:\s*(?:S/\.?\s*)?(\d+(?:[.,]\d+)?)", ln_norm, flags=re.IGNORECASE)
+            if m_tc:
+                meta_rows.append(["", "TC:", m_tc.group(1)])
+            if m_proy or m_cli or re.match(r"^(?:fecha|t\.?c\.?|tipo\s+de\s+cambio)\s*:", ln_norm, flags=re.IGNORECASE):
+                continue
+
+        # Filas de cierre / totales
+        es_footer_kw = (
+            any(
+                kw in ln_low
+                for kw in [
+                    "sub total (casco)", "subtotal (casco)", "sub total casco",
+                    "gastos generales", "gestión y supervisión", "gestion y supervision",
+                    "supervisión de obra", "supervision de obra", "utilidades", "utilidad",
+                    "total presupuesto", "total general",
+                ]
+            )
+            or re.match(r"^(?:sub\s*total|igv|total)\b", ln_low) is not None
+        )
+        if es_footer_kw:
+            in_footer = True
+            m_pct = re.search(r"(\d+(?:[.,]\d+)?)\s*%", ln_norm)
+            pct_str = f"{m_pct.group(1)}%" if m_pct else ""
+            # Extraer el último monto numérico (sin %) de la línea
+            ln_sin_pct = re.sub(r"\d+(?:[.,]\d+)?\s*%", "", ln_norm)
+            montos = re.findall(r"(?:S/\.?|US\$|USD|\$)?\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)", ln_sin_pct)
+            monto_str = montos[-1] if montos else ""
+            etiqueta = "SUB TOTAL (Casco)"
+            if "gastos generales" in ln_low:
+                etiqueta = "Gastos generales"
+            elif any(k in ln_low for k in ["gestión", "gestion", "supervisión", "supervision", "utilidad"]):
+                etiqueta = "Gestión y supervisión de obras"
+            elif ln_low.startswith("igv") or " igv" in ln_low:
+                etiqueta = "IGV"
+            elif re.match(r"^total\b", ln_low) or "total presupuesto" in ln_low or "total general" in ln_low:
+                etiqueta = "TOTAL"
+            mon_f = "Dólares" if any(k in ln_low for k in ["dólar", "dolar", "usd", "us$"]) else "Soles"
+            footer_rows.append(["", "", etiqueta, mon_f, "", pct_str, "", monto_str, monto_str, ""])
+            continue
+
+        if in_footer:
+            continue
+
+        # Fila de Tarea con código numérico (ej. 1.01, 01.02, 2.01.1)
+        m_task = re.match(r"^0*(\d+\.\d+(?:\.\d+)?)\.?\s+(.+)$", ln_norm)
+        if m_task:
+            cod_t = m_task.group(1)
+            cola = _parsear_cola_numerica_linea_pdf(m_task.group(2))
+            body_rows.append([
+                "",
+                cod_t,
+                cola["descripcion"],
+                cola["moneda"],
+                cola["unidad"],
+                cola["metrado"],
+                cola["valor_unitario"],
+                cola["valor_parcial"],
+                "",
+                cola["mix"],
+            ])
+            n_tareas += 1
+            continue
+
+        # Fila de Partida principal (ej. "1  OBRAS CIVILES  S/ 6,000.00  30.0%" o "01. OBRAS CIVILES")
+        m_part = re.match(r"^0*(\d{1,2})\.?\s+([A-Za-zÁÉÍÓÚÑáéíóúñ].+)$", ln_norm)
+        if m_part:
+            p_cod = m_part.group(1)
+            cola_p = _parsear_cola_numerica_linea_pdf(m_part.group(2))
+            sub_p = cola_p["valor_parcial"] if cola_p["tiene_montos"] else ""
+            body_rows.append([
+                "",
+                p_cod,
+                cola_p["descripcion"] or m_part.group(2).strip(),
+                "",
+                "",
+                "",
+                "",
+                "",
+                sub_p,
+                cola_p["mix"],
+            ])
+            continue
+
+        # Continuación de línea de la tarea/partida anterior (descripción multilínea o montos en la línea siguiente)
+        if body_rows:
+            prev = body_rows[-1]
+            prev_is_task = "." in safe_str(prev[1])
+            cola_c = _parsear_cola_numerica_linea_pdf(ln_norm)
+            if prev_is_task and cola_c["tiene_montos"] and prev[6] == "" and prev[7] == "":
+                if cola_c["descripcion"]:
+                    prev[2] = f"{prev[2]} {cola_c['descripcion']}".strip()
+                prev[3] = cola_c["moneda"]
+                prev[4] = cola_c["unidad"]
+                prev[5] = cola_c["metrado"]
+                prev[6] = cola_c["valor_unitario"]
+                prev[7] = cola_c["valor_parcial"]
+            elif not cola_c["tiene_montos"] and len(ln_norm) <= 180 and not re.match(r"^(?:pág|pag|tel|ruc|www\.|http)", ln_low):
+                prev[2] = f"{prev[2]} {ln_norm}".strip()
+
+    if n_tareas == 0:
+        return [], 0
+
+    header_row = ["", "Ítem", "Descripción", "Moneda", "Unidad", "Metrado", "Valor Unitario", "Valor Parcial", "Sub Total (S/.)", "Mix"]
+    return meta_rows + [header_row] + body_rows + footer_rows, n_tareas
+
+
+def _extraer_filas_presupuesto_desde_pdf_bytes(raw_bytes: bytes) -> list:
+    """Extrae texto tabular de un archivo PDF (.pdf) usando pypdf para importarlo al presupuesto."""
+    try:
+        from pypdf import PdfReader
+    except Exception:
+        return []
+
+    try:
+        reader = PdfReader(io.BytesIO(raw_bytes))
+    except Exception:
+        return []
+
+    layout_chunks = []
+    plain_chunks = []
+    for page in reader.pages:
+        try:
+            txt_l = page.extract_text(extraction_mode="layout") or ""
+        except TypeError:
+            txt_l = ""
+        except Exception:
+            txt_l = ""
+        if txt_l:
+            layout_chunks.append(txt_l)
+        try:
+            txt_p = page.extract_text() or ""
+        except Exception:
+            txt_p = ""
+        if txt_p:
+            plain_chunks.append(txt_p)
+
+    text_layout = "\n".join(layout_chunks)
+    text_plain = "\n".join(plain_chunks)
+
+    rows_l, nt_l = _parsear_texto_presupuesto_pdf(text_layout)
+    rows_p, nt_p = _parsear_texto_presupuesto_pdf(text_plain)
+    if nt_l > 0 or nt_p > 0:
+        return rows_l if nt_l >= nt_p else rows_p
+
+    # Fallback genérico para PDFs con tablas sin códigos numéricos (1.01) usando columnas por espacios múltiples
+    best_txt = text_layout if text_layout.strip() else text_plain
+    if not best_txt.strip():
+        return []
+    fallback_rows = []
+    for ln in best_txt.splitlines():
+        s_ln = ln.strip()
+        if not s_ln:
+            continue
+        cols = [c.strip() for c in re.split(r"\s{2,}|\t+", s_ln) if c.strip()]
+        if len(cols) >= 2:
+            fallback_rows.append([""] + cols)
+    return fallback_rows
+
+
 def _rows_from_input(file_or_df) -> list:
     if isinstance(file_or_df, pd.DataFrame):
         return file_or_df.values.tolist()
@@ -3734,7 +4017,7 @@ def _rows_from_input(file_or_df) -> list:
         raw_bytes = bytes(file_or_df)
     elif isinstance(file_or_df, str):
         s_in = file_or_df.strip()
-        if "\n" in s_in or "|" in s_in or "\t" in s_in or ("," in s_in and not s_in.lower().endswith((".xlsx", ".xls", ".csv"))):
+        if "\n" in s_in or "|" in s_in or "\t" in s_in or ("," in s_in and not s_in.lower().endswith((".xlsx", ".xls", ".csv", ".pdf"))):
             # Soportar tablas Markdown de Gemini Spark (| col1 | col2 | ...)
             lines_md = [ln.strip() for ln in s_in.splitlines() if ln.strip()]
             pipe_lines = [ln for ln in lines_md if "|" in ln]
@@ -3760,6 +4043,9 @@ def _rows_from_input(file_or_df) -> list:
 
     if raw_bytes is None:
         return []
+
+    if filename.endswith(".pdf") or raw_bytes[:4] == b"%PDF":
+        return _extraer_filas_presupuesto_desde_pdf_bytes(raw_bytes)
 
     if filename.endswith((".xlsx", ".xlsm")) or raw_bytes[:4] == b"PK\x03\x04":
         wb_val = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True)
