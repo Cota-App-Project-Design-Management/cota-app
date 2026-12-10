@@ -109,7 +109,16 @@ def _escribir_presupuesto_json_raw(proy_name: str, data: dict):
     mask = st.session_state.proyectos["Nombre"] == proy_name
     if mask.any():
         idx_p = st.session_state.proyectos[mask].index[0]
-        st.session_state.proyectos.at[idx_p, "Presupuesto_JSON"] = json.dumps(data, ensure_ascii=False)
+        payload = dict(data or {})
+        prev_raw = _leer_presupuesto_json_raw(proy_name)
+        if "presupuestos" in payload and isinstance(payload["presupuestos"], list) and payload["presupuestos"]:
+            payload["partidas"] = list(payload["presupuestos"][0].get("partidas", []))
+        elif isinstance(prev_raw, dict) and isinstance(prev_raw.get("presupuestos"), list) and prev_raw["presupuestos"]:
+            pptos_prev = copy.deepcopy(prev_raw["presupuestos"])
+            if "partidas" in payload and isinstance(payload["partidas"], list):
+                pptos_prev[0]["partidas"] = list(payload["partidas"])
+            payload["presupuestos"] = pptos_prev
+        st.session_state.proyectos.at[idx_p, "Presupuesto_JSON"] = json.dumps(payload, ensure_ascii=False)
         st.session_state.pop(f"_ppto_runtime_cache_{proy_name}", None)
 
 
@@ -279,7 +288,14 @@ def _tiene_presupuesto_independiente_guardado(proy_name: str) -> bool:
     return bool(isinstance(raw, dict) and raw.get("inicializado", False))
 
 
-def _usar_almacen_presupuesto_json(proy_name: str, solo_presupuesto: bool | None = None, ambito: str | None = None) -> bool:
+def _usar_almacen_presupuesto_json(
+    proy_name: str,
+    solo_presupuesto: bool | None = None,
+    ambito: str | None = None,
+    ppto_id: str | None = None,
+) -> bool:
+    if _es_ppto_secundario_id(proy_name, ppto_id):
+        return True
     if ambito == "gestion":
         return False
     if ambito == "presupuesto" or solo_presupuesto is True:
@@ -291,10 +307,17 @@ def _usar_almacen_presupuesto_json(proy_name: str, solo_presupuesto: bool | None
     )
 
 
-def obtener_items_presupuesto_proyecto(proy_name: str, tc: float | None = None) -> list[dict]:
-    """Retorna la lista normalizada de partidas y tareas de 03. PRESUPUESTO para `proy_name`."""
-    tc_eff = tc if (tc and tc > 0) else _tc_proyecto_default(proy_name)
+def obtener_items_presupuesto_proyecto(proy_name: str, tc: float | None = None, ppto_id: str | None = None) -> list[dict]:
+    """Retorna la lista normalizada de partidas y tareas de 03. PRESUPUESTO para `proy_name` (o para una ventana `ppto_id`)."""
     raw = _leer_presupuesto_json_raw(proy_name)
+    if ppto_id and isinstance(raw, dict) and isinstance(raw.get("presupuestos"), list):
+        for p_obj in raw["presupuestos"]:
+            if isinstance(p_obj, dict) and str(p_obj.get("id", "")).strip() == str(ppto_id).strip():
+                tc_obj = tc if (tc and tc > 0) else safe_float(p_obj.get("tc", 0.0), 0.0)
+                if tc_obj <= 0:
+                    tc_obj = _tc_proyecto_default(proy_name)
+                return _normalizar_partidas_presupuesto_items(p_obj.get("partidas", []), tc=tc_obj)
+    tc_eff = tc if (tc and tc > 0) else _tc_proyecto_default(proy_name)
     if isinstance(raw, dict) and raw.get("inicializado", False) and isinstance(raw.get("partidas"), list):
         return _normalizar_partidas_presupuesto_items(raw["partidas"], tc=tc_eff)
     cached = st.session_state.get(f"_ppto_runtime_cache_{proy_name}")
@@ -311,7 +334,20 @@ def _guardar_items_presupuesto_proyecto(
     items: list[dict],
     solo_presupuesto: bool | None = None,
     sincronizar_si_activo: bool = True,
+    ppto_id: str | None = None,
 ):
+    es_sec = _es_ppto_secundario_id(proy_name, ppto_id)
+    if es_sec:
+        pptos = obtener_presupuestos_proyecto(proy_name)
+        for p_obj in pptos:
+            if p_obj["id"] == ppto_id:
+                tc_sec = safe_float(p_obj.get("tc", 3.42), 3.42)
+                p_obj["partidas"] = _normalizar_partidas_presupuesto_items(items, tc=tc_sec if tc_sec > 0 else 3.42)
+                break
+        _persistir_presupuestos_proyecto(proy_name, pptos)
+        recalcular_totales_presupuesto_proyecto(proy_name, sincronizar_pactado=False, _desde_presupuesto_json=True, ppto_id=ppto_id)
+        return
+
     tc_eff = _tc_proyecto_default(proy_name)
     norm_items = _normalizar_partidas_presupuesto_items(items, tc=tc_eff)
     sync_pref = obtener_estado_sincronizacion_presupuesto(proy_name)
@@ -654,6 +690,330 @@ def establecer_estado_sincronizacion_presupuesto(
     return {"sincronizar_gestion": bool(sincronizar), "integracion": integ_res}
 
 
+# ==========================================
+# 1.B MULTI-PRESUPUESTO POR PROYECTO (VENTANAS INDEPENDIENTES)
+# ==========================================
+
+def _normalizar_un_presupuesto_dict(raw: dict, idx_0b: int, params_fallback: dict) -> dict:
+    es_princ = (idx_0b == 0)
+    tc_v = safe_float(raw.get("tc", params_fallback.get("tc", 3.42)), params_fallback.get("tc", 3.42))
+    if tc_v <= 0:
+        tc_v = 3.42
+    partidas_norm = _normalizar_partidas_presupuesto_items(raw.get("partidas", []), tc=tc_v)
+    notas_raw = raw.get("notas", []) if isinstance(raw.get("notas"), list) else []
+    notas_clean = [safe_str(n).strip() for n in notas_raw if safe_str(n).strip()]
+    return {
+        "id": safe_str(raw.get("id", "")).strip() or ("ppto_1" if es_princ else f"ppto_{idx_0b + 1}"),
+        "nombre": safe_str(raw.get("nombre", "")).strip() or ("Presupuesto Principal" if es_princ else f"Presupuesto {idx_0b + 1}"),
+        "es_principal": es_princ,
+        "aprobado": bool(to_bool(raw.get("aprobado", True if es_princ else False))),
+        "tc": float(tc_v),
+        "gg_pct": float(safe_float(raw.get("gg_pct", params_fallback.get("gg_pct", 2.0)), 2.0)),
+        "modo_gg": safe_str(raw.get("modo_gg", params_fallback.get("modo_gg", "pct"))).strip().lower() or "pct",
+        "monto_fijo_gg": float(safe_float(raw.get("monto_fijo_gg", params_fallback.get("monto_fijo_gg", 0.0)), 0.0)),
+        "utilidades_pct": float(safe_float(raw.get("utilidades_pct", params_fallback.get("utilidades_pct", 15.0)), 15.0)),
+        "modo_util": safe_str(raw.get("modo_util", params_fallback.get("modo_util", "pct"))).strip().lower() or "pct",
+        "monto_fijo_util": float(safe_float(raw.get("monto_fijo_util", params_fallback.get("monto_fijo_util", 0.0)), 0.0)),
+        "incluir_igv": bool(to_bool(raw.get("incluir_igv", params_fallback.get("incluir_igv", False)))),
+        "partidas": partidas_norm,
+        "notas": notas_clean,
+    }
+
+
+def _es_ppto_secundario_id(proy_name: str, ppto_id: str | None) -> bool:
+    if not ppto_id:
+        return False
+    pptos = obtener_presupuestos_proyecto(proy_name)
+    if not pptos:
+        return False
+    return str(ppto_id).strip() != str(pptos[0]["id"]).strip()
+
+
+def obtener_presupuestos_proyecto(proy_name: str) -> list[dict]:
+    """
+    Retorna la lista de presupuestos (ventanas) del proyecto `proy_name`.
+    El primero (`es_principal=True`) corresponde siempre al Presupuesto Principal.
+    """
+    params_base = obtener_parametros_presupuesto_proyecto(proy_name)
+    raw = _leer_presupuesto_json_raw(proy_name)
+    if isinstance(raw, dict) and isinstance(raw.get("presupuestos"), list) and raw["presupuestos"]:
+        lista = []
+        for idx_b, p_raw in enumerate(raw["presupuestos"]):
+            if not isinstance(p_raw, dict):
+                continue
+            p_norm = _normalizar_un_presupuesto_dict(p_raw, idx_b, params_base)
+            if idx_b == 0:
+                # Mantener parámetros del principal alineados con la fila del proyecto
+                p_norm["tc"] = float(params_base["tc"])
+                p_norm["gg_pct"] = float(params_base["gg_pct"])
+                p_norm["modo_gg"] = str(params_base["modo_gg"])
+                p_norm["monto_fijo_gg"] = float(params_base["monto_fijo_gg"])
+                p_norm["utilidades_pct"] = float(params_base["utilidades_pct"])
+                p_norm["modo_util"] = str(params_base["modo_util"])
+                p_norm["monto_fijo_util"] = float(params_base["monto_fijo_util"])
+                p_norm["incluir_igv"] = bool(params_base["incluir_igv"])
+            lista.append(p_norm)
+        if lista:
+            return lista
+
+    items_princ = obtener_items_presupuesto_proyecto(proy_name, tc=params_base["tc"])
+    return [
+        _normalizar_un_presupuesto_dict(
+            {
+                "id": "ppto_1",
+                "nombre": "Presupuesto Principal",
+                "es_principal": True,
+                "aprobado": True,
+                **params_base,
+                "partidas": items_princ,
+            },
+            0,
+            params_base,
+        )
+    ]
+
+
+def _persistir_presupuestos_proyecto(proy_name: str, pptos_list: list[dict]):
+    params_base = obtener_parametros_presupuesto_proyecto(proy_name)
+    norm_list = [
+        _normalizar_un_presupuesto_dict(p, idx_b, params_base)
+        for idx_b, p in enumerate(pptos_list or [])
+        if isinstance(p, dict)
+    ]
+    if not norm_list:
+        norm_list = [
+            _normalizar_un_presupuesto_dict(
+                {"id": "ppto_1", "nombre": "Presupuesto Principal", "aprobado": True, **params_base, "partidas": _items_default_presupuesto(3, 3)},
+                0,
+                params_base,
+            )
+        ]
+    sync_pref = obtener_estado_sincronizacion_presupuesto(proy_name)
+    _escribir_presupuesto_json_raw(
+        proy_name,
+        {
+            "inicializado": True,
+            "sincronizar_gestion": sync_pref,
+            "partidas": norm_list[0]["partidas"],
+            "presupuestos": norm_list,
+        },
+    )
+    return norm_list
+
+
+def calcular_totales_un_presupuesto(ppto_obj: dict) -> dict:
+    """Calcula Casco, GG, Utilidades, IGV y Totales para un presupuesto individual."""
+    tc = safe_float(ppto_obj.get("tc", 3.42), 3.42)
+    if tc <= 0:
+        tc = 3.42
+    items_norm = _normalizar_partidas_presupuesto_items(ppto_obj.get("partidas", []), tc=tc)
+    subtotal_casco = 0.0
+    subtotales_por_partida = {}
+    for it in items_norm:
+        sub_p = round(safe_float(it.get("monto_pactado", 0.0), 0.0), 2)
+        subtotales_por_partida[it["nombre"]] = sub_p
+        subtotal_casco += sub_p
+    subtotal_casco = round(subtotal_casco, 2)
+
+    modo_gg = safe_str(ppto_obj.get("modo_gg", "pct")).strip().lower() or "pct"
+    gg_pct_in = safe_float(ppto_obj.get("gg_pct", 2.0), 2.0)
+    if modo_gg in ("monto", "exacto"):
+        gg_monto = round(max(0.0, safe_float(ppto_obj.get("monto_fijo_gg", 0.0), 0.0)), 2) if modo_gg == "exacto" else redondear_arriba_10(ppto_obj.get("monto_fijo_gg", 0.0))
+        gg_pct = round((gg_monto / subtotal_casco * 100.0) if subtotal_casco > 0 else 0.0, 2)
+    else:
+        gg_monto = redondear_arriba_10(subtotal_casco * (gg_pct_in / 100.0))
+        gg_pct = round(float(gg_pct_in), 2)
+
+    modo_util = safe_str(ppto_obj.get("modo_util", "pct")).strip().lower() or "pct"
+    util_pct_in = safe_float(ppto_obj.get("utilidades_pct", 15.0), 15.0)
+    if modo_util in ("monto", "exacto"):
+        util_monto = round(max(0.0, safe_float(ppto_obj.get("monto_fijo_util", 0.0), 0.0)), 2) if modo_util == "exacto" else redondear_arriba_100(ppto_obj.get("monto_fijo_util", 0.0))
+        util_pct = round((util_monto / subtotal_casco * 100.0) if subtotal_casco > 0 else 0.0, 2)
+    else:
+        util_monto = redondear_arriba_100(subtotal_casco * (util_pct_in / 100.0))
+        util_pct = round(float(util_pct_in), 2)
+
+    incluir_igv = bool(to_bool(ppto_obj.get("incluir_igv", False)))
+    base_imp = subtotal_casco + gg_monto + util_monto
+    igv_monto = round(base_imp * 0.18, 2) if incluir_igv else 0.0
+    total_soles = round(base_imp + igv_monto, 2)
+    total_usd = round(total_soles / tc, 2) if tc > 0 else 0.0
+
+    return {
+        "tc": tc,
+        "subtotal_casco": subtotal_casco,
+        "gg_pct": gg_pct,
+        "gg_monto": gg_monto,
+        "modo_gg": modo_gg,
+        "monto_fijo_gg": float(safe_float(ppto_obj.get("monto_fijo_gg", 0.0), 0.0)),
+        "utilidades_pct": util_pct,
+        "utilidades_monto": util_monto,
+        "modo_util": modo_util,
+        "monto_fijo_util": float(safe_float(ppto_obj.get("monto_fijo_util", 0.0), 0.0)),
+        "incluir_igv": incluir_igv,
+        "igv_pct": 18.0 if incluir_igv else 0.0,
+        "igv_monto": igv_monto,
+        "presupuesto_total": total_soles,
+        "presupuesto_dolares": total_usd,
+        "subtotales_por_partida": subtotales_por_partida,
+        "aprobado": bool(ppto_obj.get("aprobado", True)),
+        "es_principal": bool(ppto_obj.get("es_principal", False)),
+    }
+
+
+def calcular_consolidado_presupuestos_proyecto(proy_name: str) -> dict:
+    """Consolida los montos de todos los presupuestos marcados como Aprobados/Activos del proyecto."""
+    pptos = obtener_presupuestos_proyecto(proy_name)
+    detalle = []
+    tot_casco = 0.0
+    tot_gg = 0.0
+    tot_util = 0.0
+    tot_igv = 0.0
+    tot_soles = 0.0
+    tot_usd = 0.0
+    aprobados_nombres = []
+
+    for p_obj in pptos:
+        t_p = calcular_totales_un_presupuesto(p_obj)
+        aprob = bool(p_obj.get("aprobado", False))
+        detalle.append({
+            "id": p_obj["id"],
+            "nombre": p_obj["nombre"],
+            "es_principal": bool(p_obj.get("es_principal", False)),
+            "aprobado": aprob,
+            "subtotal_casco": t_p["subtotal_casco"],
+            "gg_monto": t_p["gg_monto"],
+            "utilidades_monto": t_p["utilidades_monto"],
+            "igv_monto": t_p["igv_monto"],
+            "presupuesto_total": t_p["presupuesto_total"],
+            "presupuesto_dolares": t_p["presupuesto_dolares"],
+        })
+        if aprob:
+            aprobados_nombres.append(p_obj["nombre"])
+            tot_casco += t_p["subtotal_casco"]
+            tot_gg += t_p["gg_monto"]
+            tot_util += t_p["utilidades_monto"]
+            tot_igv += t_p["igv_monto"]
+            tot_soles += t_p["presupuesto_total"]
+            tot_usd += t_p["presupuesto_dolares"]
+
+    return {
+        "total_presupuestos": len(pptos),
+        "aprobados_count": len(aprobados_nombres),
+        "aprobados_nombres": aprobados_nombres,
+        "subtotal_casco": round(tot_casco, 2),
+        "gg_monto": round(tot_gg, 2),
+        "utilidades_monto": round(tot_util, 2),
+        "igv_monto": round(tot_igv, 2),
+        "presupuesto_total": round(tot_soles, 2),
+        "presupuesto_dolares": round(tot_usd, 2),
+        "detalle": detalle,
+    }
+
+
+def crear_presupuesto_proyecto(
+    proy_name: str,
+    nombre: str = "",
+    duplicar_desde_id: str | None = None,
+    aprobado: bool = False,
+    n_partidas_default: int = 2,
+    n_tareas_default: int = 2,
+) -> dict:
+    """Crea una nueva ventana de presupuesto secundario (en blanco o duplicado) para `proy_name`."""
+    guardar_snapshot_presupuesto(proy_name)
+    pptos = obtener_presupuestos_proyecto(proy_name)
+    used_ids = {p["id"] for p in pptos}
+    seq = len(pptos) + 1
+    while f"ppto_{seq}" in used_ids:
+        seq += 1
+    nuevo_id = f"ppto_{seq}"
+    nom_clean = safe_str(nombre).strip() or f"Presupuesto {seq}"
+    params_base = obtener_parametros_presupuesto_proyecto(proy_name)
+
+    src_p = next((p for p in pptos if duplicar_desde_id and p["id"] == duplicar_desde_id), None)
+    if src_p is not None:
+        nuevo_obj = copy.deepcopy(src_p)
+        nuevo_obj["id"] = nuevo_id
+        nuevo_obj["nombre"] = nom_clean
+        nuevo_obj["es_principal"] = False
+        nuevo_obj["aprobado"] = bool(aprobado)
+    else:
+        nuevo_obj = {
+            "id": nuevo_id,
+            "nombre": nom_clean,
+            "es_principal": False,
+            "aprobado": bool(aprobado),
+            "tc": float(params_base["tc"]),
+            "gg_pct": float(params_base["gg_pct"]),
+            "modo_gg": str(params_base["modo_gg"]),
+            "monto_fijo_gg": float(params_base["monto_fijo_gg"]),
+            "utilidades_pct": float(params_base["utilidades_pct"]),
+            "modo_util": str(params_base["modo_util"]),
+            "monto_fijo_util": float(params_base["monto_fijo_util"]),
+            "incluir_igv": bool(params_base["incluir_igv"]),
+            "partidas": _items_default_presupuesto(n_partidas_default, n_tareas_default),
+            "notas": [],
+        }
+
+    pptos.append(nuevo_obj)
+    norm_list = _persistir_presupuestos_proyecto(proy_name, pptos)
+    recalcular_totales_presupuesto_proyecto(proy_name, sincronizar_pactado=False, _desde_presupuesto_json=True)
+    clear_base_dfs()
+    return norm_list[-1]
+
+
+def renombrar_presupuesto_proyecto(proy_name: str, ppto_id: str, nuevo_nombre: str) -> bool:
+    """Renombra una ventana de presupuesto del proyecto."""
+    nom = safe_str(nuevo_nombre).strip()
+    if not nom:
+        return False
+    guardar_snapshot_presupuesto(proy_name)
+    pptos = obtener_presupuestos_proyecto(proy_name)
+    cambiado = False
+    for p in pptos:
+        if p["id"] == ppto_id:
+            if p["nombre"] != nom:
+                p["nombre"] = nom
+                cambiado = True
+            break
+    if not cambiado:
+        return False
+    _persistir_presupuestos_proyecto(proy_name, pptos)
+    clear_base_dfs()
+    return True
+
+
+def establecer_aprobado_presupuesto_proyecto(proy_name: str, ppto_id: str, aprobado: bool) -> dict:
+    """Marca o desmarca un presupuesto como Aprobado/Activo y recalcula el consolidado del proyecto."""
+    guardar_snapshot_presupuesto(proy_name)
+    pptos = obtener_presupuestos_proyecto(proy_name)
+    for p in pptos:
+        if p["id"] == ppto_id:
+            p["aprobado"] = bool(aprobado)
+            break
+    _persistir_presupuestos_proyecto(proy_name, pptos)
+    recalcular_totales_presupuesto_proyecto(proy_name, sincronizar_pactado=False, _desde_presupuesto_json=True)
+    clear_base_dfs()
+    return calcular_consolidado_presupuestos_proyecto(proy_name)
+
+
+def eliminar_presupuesto_proyecto(proy_name: str, ppto_id: str) -> bool:
+    """Elimina un presupuesto secundario del proyecto (nunca permite eliminar el Presupuesto Principal)."""
+    pptos = obtener_presupuestos_proyecto(proy_name)
+    if len(pptos) <= 1:
+        return False
+    target = next((p for p in pptos if p["id"] == ppto_id), None)
+    if target is None or target.get("es_principal", False):
+        return False
+    guardar_snapshot_presupuesto(proy_name)
+    restantes = [p for p in pptos if p["id"] != ppto_id]
+    _persistir_presupuestos_proyecto(proy_name, restantes)
+    recalcular_totales_presupuesto_proyecto(proy_name, sincronizar_pactado=False, _desde_presupuesto_json=True)
+    _limpiar_estado_widgets_ppto(proy_name)
+    clear_base_dfs()
+    return True
+
+
 def extraer_descripcion_tarea(tarea_raw: str, codigo_item: str = "") -> str:
     """Extrae la descripción limpia de una tarea quitando el prefijo '1.01 ' si lo tiene."""
     s = safe_str(tarea_raw)
@@ -682,8 +1042,23 @@ def redondear_arriba_100(valor: float) -> float:
     return float(math.ceil(round(v, 4) / 100.0) * 100)
 
 
-def obtener_parametros_presupuesto_proyecto(proy_name: str) -> dict:
-    """Obtiene TC, %/monto Gastos Generales, %/monto Gestión/Supervisión e IGV del proyecto."""
+def obtener_parametros_presupuesto_proyecto(proy_name: str, ppto_id: str | None = None) -> dict:
+    """Obtiene TC, %/monto Gastos Generales, %/monto Gestión/Supervisión e IGV del proyecto (o de una ventana `ppto_id`)."""
+    if ppto_id:
+        raw_j = _leer_presupuesto_json_raw(proy_name)
+        if isinstance(raw_j, dict) and isinstance(raw_j.get("presupuestos"), list):
+            for idx_b, p_obj in enumerate(raw_j["presupuestos"]):
+                if idx_b > 0 and isinstance(p_obj, dict) and str(p_obj.get("id", "")).strip() == str(ppto_id).strip():
+                    return {
+                        "tc": safe_float(p_obj.get("tc", 3.42), 3.42) or 3.42,
+                        "gg_pct": safe_float(p_obj.get("gg_pct", 2.0), 2.0),
+                        "modo_gg": safe_str(p_obj.get("modo_gg", "pct")).strip().lower() or "pct",
+                        "monto_fijo_gg": safe_float(p_obj.get("monto_fijo_gg", 0.0), 0.0),
+                        "utilidades_pct": safe_float(p_obj.get("utilidades_pct", 15.0), 15.0),
+                        "modo_util": safe_str(p_obj.get("modo_util", "pct")).strip().lower() or "pct",
+                        "monto_fijo_util": safe_float(p_obj.get("monto_fijo_util", 0.0), 0.0),
+                        "incluir_igv": bool(to_bool(p_obj.get("incluir_igv", False))),
+                    }
     params = {
         "tc": 3.42,
         "gg_pct": 2.0,
@@ -942,9 +1317,27 @@ def guardar_parametros_presupuesto_proyecto(
     monto_fijo_gg: float = 0.0,
     modo_util: str = "pct",
     monto_fijo_util: float = 0.0,
+    ppto_id: str | None = None,
 ):
-    """Guarda los parámetros globales del presupuesto en la fila del proyecto y recalcula montos."""
+    """Guarda los parámetros globales del presupuesto (Principal o ventana secundaria `ppto_id`) y recalcula montos."""
     if "proyectos" not in st.session_state or st.session_state.proyectos.empty:
+        return
+    if _es_ppto_secundario_id(proy_name, ppto_id):
+        guardar_snapshot_presupuesto(proy_name)
+        pptos = obtener_presupuestos_proyecto(proy_name)
+        for p_obj in pptos:
+            if p_obj["id"] == ppto_id:
+                p_obj["tc"] = float(tc)
+                p_obj["gg_pct"] = float(gg_pct)
+                p_obj["utilidades_pct"] = float(utilidades_pct)
+                p_obj["modo_gg"] = str(modo_gg)
+                p_obj["monto_fijo_gg"] = float(monto_fijo_gg)
+                p_obj["modo_util"] = str(modo_util)
+                p_obj["monto_fijo_util"] = float(monto_fijo_util)
+                p_obj["incluir_igv"] = bool(incluir_igv)
+                break
+        _persistir_presupuestos_proyecto(proy_name, pptos)
+        recalcular_totales_presupuesto_proyecto(proy_name, sincronizar_pactado=False, _desde_presupuesto_json=True, ppto_id=ppto_id)
         return
     guardar_snapshot_presupuesto(proy_name)
     for col in COLS_PROY:
@@ -1090,13 +1483,34 @@ def recalcular_totales_presupuesto_proyecto(
     proy_name: str,
     sincronizar_pactado: bool = True,
     _desde_presupuesto_json: bool = False,
+    ppto_id: str | None = None,
 ) -> dict:
     """
     Recalcula en cascada el Sub Total (Casco), Gastos Generales, Gestión/Supervisión (Utilidades),
-    IGV y TOTAL del proyecto desde su Presupuesto independiente (o desde Gestión en modo legado),
-    actualizando la fila del proyecto sin sobrescribir avances de obra si la sincronización está desactivada.
+    IGV y TOTAL del presupuesto indicado (`ppto_id` o Principal) y actualiza la fila del proyecto
+    con la suma consolidada de todos los presupuestos marcados como Aprobados/Activos.
     """
     _sanitizar_dtypes_tasks_y_proyectos()
+    if _es_ppto_secundario_id(proy_name, ppto_id):
+        pptos = obtener_presupuestos_proyecto(proy_name)
+        p_obj = next((p for p in pptos if p["id"] == ppto_id), None)
+        tot_sec = calcular_totales_un_presupuesto(p_obj) if p_obj else calcular_totales_un_presupuesto({})
+        cons = calcular_consolidado_presupuestos_proyecto(proy_name)
+        if "proyectos" in st.session_state and not st.session_state.proyectos.empty:
+            mask_p = st.session_state.proyectos["Nombre"] == proy_name
+            if mask_p.any():
+                idx_p = st.session_state.proyectos[mask_p].index[0]
+                presupuesto_actual = round(safe_float(st.session_state.proyectos.at[idx_p, "Presupuesto"], 0.0), 2)
+                contrato_manual_activo = _es_contrato_manual_proyecto(proy_name)
+                preservar_manual = bool(contrato_manual_activo and presupuesto_actual > 0.0)
+                st.session_state.proyectos.at[idx_p, "Presupuesto"] = float(presupuesto_actual if preservar_manual else cons["presupuesto_total"])
+                st.session_state.proyectos.at[idx_p, "GG_Presupuesto"] = float(cons["gg_monto"])
+                st.session_state.proyectos.at[idx_p, "Utilidades"] = float(cons["utilidades_monto"])
+        tot_sec["contrato_manual"] = _es_contrato_manual_proyecto(proy_name)
+        tot_sec["total_calculado_partidas"] = cons["presupuesto_total"]
+        tot_sec["consolidado"] = cons
+        return tot_sec
+
     params = obtener_parametros_presupuesto_proyecto(proy_name)
     tc = params["tc"] if params["tc"] > 0 else 3.42
     gg_pct = params["gg_pct"]
@@ -1232,13 +1646,31 @@ def recalcular_totales_presupuesto_proyecto(
     total_usd = round(total_soles / tc, 2) if tc > 0 else 0.0
 
     # Actualizar fila del proyecto en st.session_state.proyectos
+    cons_multi = None
+    if isinstance(raw_j, dict) and isinstance(raw_j.get("presupuestos"), list) and raw_j["presupuestos"]:
+        cons_multi = calcular_consolidado_presupuestos_proyecto(proy_name)
+        total_cons_soles = cons_multi["presupuesto_total"]
+        preservar_manual_cons = bool(
+            (contrato_manual_activo and presupuesto_actual > 0.0)
+            or (cons_multi["subtotal_casco"] == 0.0 and total_cons_soles == 0.0 and presupuesto_actual > 0.0 and cons_multi["aprobados_count"] > 0)
+        )
+        total_proy_escribir = presupuesto_actual if preservar_manual_cons else total_cons_soles
+        gg_proy_escribir = cons_multi["gg_monto"]
+        util_proy_escribir = cons_multi["utilidades_monto"]
+        total_calc_ref = total_cons_soles
+    else:
+        total_proy_escribir = total_soles
+        gg_proy_escribir = gg_monto
+        util_proy_escribir = util_monto
+        total_calc_ref = total_calculado_soles
+
     if "proyectos" in st.session_state and not st.session_state.proyectos.empty:
         mask_p = st.session_state.proyectos["Nombre"] == proy_name
         if mask_p.any():
             idx_p = st.session_state.proyectos[mask_p].index[0]
-            st.session_state.proyectos.at[idx_p, "Presupuesto"] = float(total_soles)
-            st.session_state.proyectos.at[idx_p, "GG_Presupuesto"] = float(gg_monto)
-            st.session_state.proyectos.at[idx_p, "Utilidades"] = float(util_monto)
+            st.session_state.proyectos.at[idx_p, "Presupuesto"] = float(total_proy_escribir)
+            st.session_state.proyectos.at[idx_p, "GG_Presupuesto"] = float(gg_proy_escribir)
+            st.session_state.proyectos.at[idx_p, "Utilidades"] = float(util_proy_escribir)
             st.session_state.proyectos.at[idx_p, "GG_Pct"] = float(gg_pct)
             st.session_state.proyectos.at[idx_p, "Utilidades_Pct"] = float(util_pct)
 
@@ -1256,11 +1688,12 @@ def recalcular_totales_presupuesto_proyecto(
         "incluir_igv": incluir_igv,
         "igv_pct": 18.0 if incluir_igv else 0.0,
         "igv_monto": igv_monto,
-        "presupuesto_total": total_soles,
-        "presupuesto_dolares": total_usd,
+        "presupuesto_total": total_soles if cons_multi is None else total_calculado_soles,
+        "presupuesto_dolares": total_usd if cons_multi is None else (round(total_calculado_soles / tc, 2) if tc > 0 else 0.0),
         "subtotales_por_partida": subtotales_por_partida,
         "contrato_manual": contrato_manual_activo,
-        "total_calculado_partidas": total_calculado_soles,
+        "total_calculado_partidas": total_calc_ref,
+        "consolidado": cons_multi,
     }
 
 
@@ -1348,30 +1781,37 @@ def _resolver_idx_partida_items(items: list[dict], idx_partida_1based: int, nomb
     return c_pos
 
 
-def _mutar_items_presupuesto_json(proy_name: str, mutator, *, limpiar_widgets: bool = True):
-    """Ejecuta `mutator(items)` sobre el presupuesto en Presupuesto_JSON con soporte Undo y sync opcional."""
+def _mutar_items_presupuesto_json(proy_name: str, mutator, *, limpiar_widgets: bool = True, ppto_id: str | None = None):
+    """Ejecuta `mutator(items)` sobre el presupuesto en Presupuesto_JSON (Principal o `ppto_id`) con Undo y sync opcional."""
     guardar_snapshot_presupuesto(proy_name)
-    tc_eff = _tc_proyecto_default(proy_name)
-    items = obtener_items_presupuesto_proyecto(proy_name, tc=tc_eff)
+    params_p = obtener_parametros_presupuesto_proyecto(proy_name, ppto_id=ppto_id)
+    tc_eff = params_p.get("tc", 3.42) or 3.42
+    items = obtener_items_presupuesto_proyecto(proy_name, tc=tc_eff, ppto_id=ppto_id)
     if not items:
         items = _items_default_presupuesto(3, 3)
     res = mutator(items)
     if res is False:
         return res
-    _guardar_items_presupuesto_proyecto(proy_name, items)
+    _guardar_items_presupuesto_proyecto(proy_name, items, ppto_id=ppto_id)
     if limpiar_widgets:
         _limpiar_estado_widgets_ppto(proy_name)
     clear_base_dfs()
     return res
 
 
-def ajustar_cantidad_partidas_proyecto(proy_name: str, nueva_cantidad: int, n_tareas_default: int = 3, ambito: str | None = None):
+def ajustar_cantidad_partidas_proyecto(
+    proy_name: str,
+    nueva_cantidad: int,
+    n_tareas_default: int = 3,
+    ambito: str | None = None,
+    ppto_id: str | None = None,
+):
     """
     Ajusta dinámicamente el número de Partidas del proyecto (ej. de 3 a 4 partidas -> crea Partida 4
     con sus tareas iniciales; si disminuye, conserva las primeras `nueva_cantidad` partidas).
     """
     nueva_cantidad = max(1, int(nueva_cantidad))
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
         def _mut_cant_p(items):
             actual_c = len(items)
             if nueva_cantidad > actual_c:
@@ -1386,7 +1826,7 @@ def ajustar_cantidad_partidas_proyecto(proy_name: str, nueva_cantidad: int, n_ta
                 del items[nueva_cantidad:]
             return True
 
-        _mutar_items_presupuesto_json(proy_name, _mut_cant_p)
+        _mutar_items_presupuesto_json(proy_name, _mut_cant_p, ppto_id=ppto_id)
         return
 
     guardar_snapshot_presupuesto(proy_name)
@@ -1458,12 +1898,12 @@ def ajustar_cantidad_partidas_proyecto(proy_name: str, nueva_cantidad: int, n_ta
     recalcular_totales_presupuesto_proyecto(proy_name)
 
 
-def agregar_partida_presupuesto(proy_name: str, n_tareas_default: int = 3, ambito: str | None = None) -> int:
+def agregar_partida_presupuesto(proy_name: str, n_tareas_default: int = 3, ambito: str | None = None, ppto_id: str | None = None) -> int:
     """Agrega una nueva Partida al final del presupuesto del proyecto con sus tareas iniciales."""
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
-        items = obtener_items_presupuesto_proyecto(proy_name)
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
+        items = obtener_items_presupuesto_proyecto(proy_name, ppto_id=ppto_id)
         nueva_cant = len(items) + 1
-        ajustar_cantidad_partidas_proyecto(proy_name, nueva_cant, n_tareas_default=n_tareas_default, ambito=ambito)
+        ajustar_cantidad_partidas_proyecto(proy_name, nueva_cant, n_tareas_default=n_tareas_default, ambito=ambito, ppto_id=ppto_id)
         return nueva_cant
     parts_proy = (
         st.session_state.partidas[st.session_state.partidas["Proyecto"] == proy_name]
@@ -1534,12 +1974,13 @@ def eliminar_partida_presupuesto(
     idx_partida_1based: int,
     nombre_partida_completo: str = None,
     ambito: str | None = None,
+    ppto_id: str | None = None,
 ) -> bool:
     """
     Elimina una Partida específica (conservando al menos 1 partida en el proyecto) y renumera
     las Partidas restantes junto con sus tareas (1.01, 2.01...).
     """
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
         def _mut_del_p(items):
             n_it = len(items)
             if n_it <= 1:
@@ -1552,7 +1993,7 @@ def eliminar_partida_presupuesto(
             items.pop(c_pos)
             return True
 
-        return bool(_mutar_items_presupuesto_json(proy_name, _mut_del_p))
+        return bool(_mutar_items_presupuesto_json(proy_name, _mut_del_p, ppto_id=ppto_id))
 
     if "partidas" not in st.session_state or st.session_state.partidas.empty:
         return False
@@ -1634,6 +2075,7 @@ def renombrar_partida_presupuesto(
     nombre_actual_completo: str,
     nuevo_nombre_limpio: str = None,
     ambito: str | None = None,
+    ppto_id: str | None = None,
 ):
     """
     Renombra una Partida en el presupuesto y propaga el nuevo nombre según el ámbito activo.
@@ -1651,7 +2093,7 @@ def renombrar_partida_presupuesto(
     if nuevo_completo == nombre_actual_completo:
         return nuevo_completo
 
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
         def _mut_ren_p(items):
             c_pos = int(idx_partida_1based) - 1
             if not (0 <= c_pos < len(items)) or items[c_pos]["nombre"] != nombre_actual_completo:
@@ -1661,7 +2103,7 @@ def renombrar_partida_presupuesto(
             items[c_pos]["nombre"] = nuevo_completo
             return True
 
-        _mutar_items_presupuesto_json(proy_name, _mut_ren_p, limpiar_widgets=False)
+        _mutar_items_presupuesto_json(proy_name, _mut_ren_p, limpiar_widgets=False, ppto_id=ppto_id)
         return nuevo_completo
 
     guardar_snapshot_presupuesto(proy_name)
@@ -1715,13 +2157,14 @@ def ajustar_cantidad_tareas_partida(
     nombre_partida_completo: str,
     nueva_cant_tareas: int,
     ambito: str | None = None,
+    ppto_id: str | None = None,
 ):
     """
     Ajusta dinámicamente la cantidad de tareas (1.01, 1.02, 1.03...) dentro de una Partida,
     preservando las tareas existentes y su posición sin alterar el orden de las partidas.
     """
     nueva_cant_tareas = max(1, int(nueva_cant_tareas))
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
         def _mut_cnt_t(items):
             c_pos = int(idx_partida_1based) - 1
             if not (0 <= c_pos < len(items)) or items[c_pos]["nombre"] != nombre_partida_completo:
@@ -1737,7 +2180,7 @@ def ajustar_cantidad_tareas_partida(
                 del t_list[nueva_cant_tareas:]
             return True
 
-        _mutar_items_presupuesto_json(proy_name, _mut_cnt_t, limpiar_widgets=False)
+        _mutar_items_presupuesto_json(proy_name, _mut_cnt_t, limpiar_widgets=False, ppto_id=ppto_id)
         return
 
     guardar_snapshot_presupuesto(proy_name)
@@ -1794,16 +2237,17 @@ def agregar_tarea_presupuesto(
     idx_partida_1based: int,
     nombre_partida_completo: str,
     ambito: str | None = None,
+    ppto_id: str | None = None,
 ) -> int:
     """Agrega una nueva tarea al final de una Partida del presupuesto y retorna la nueva cantidad."""
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
-        items = obtener_items_presupuesto_proyecto(proy_name)
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
+        items = obtener_items_presupuesto_proyecto(proy_name, ppto_id=ppto_id)
         c_pos = int(idx_partida_1based) - 1
         if not (0 <= c_pos < len(items)) or items[c_pos]["nombre"] != nombre_partida_completo:
             c_pos = next((i for i, x in enumerate(items) if x["nombre"] == nombre_partida_completo), c_pos)
         actual_cant = len(items[c_pos]["tareas"]) if 0 <= c_pos < len(items) else 0
         nueva_cant = actual_cant + 1
-        ajustar_cantidad_tareas_partida(proy_name, idx_partida_1based, nombre_partida_completo, nueva_cant, ambito=ambito)
+        ajustar_cantidad_tareas_partida(proy_name, idx_partida_1based, nombre_partida_completo, nueva_cant, ambito=ambito, ppto_id=ppto_id)
         return nueva_cant
     mask_t = (
         (st.session_state.tasks["Proyecto"] == proy_name)
@@ -1824,12 +2268,13 @@ def mover_tarea_presupuesto(
     pos_tarea_0based: int,
     direccion: str,
     ambito: str | None = None,
+    ppto_id: str | None = None,
 ) -> bool:
     """
     Mueve verticalmente una tarea ('subir' o 'bajar') dentro de su Partida,
     renumerando automáticamente Codigo_Item (1.01, 1.02...) y Orden sin perder datos.
     """
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
         def _mut_mv_t(items):
             c_pos = _resolver_idx_partida_items(items, idx_partida_1based, nombre_partida_completo)
             if not (0 <= c_pos < len(items)):
@@ -1842,7 +2287,7 @@ def mover_tarea_presupuesto(
             t_list[pos_tarea_0based], t_list[tgt] = t_list[tgt], t_list[pos_tarea_0based]
             return True
 
-        return bool(_mutar_items_presupuesto_json(proy_name, _mut_mv_t, limpiar_widgets=False))
+        return bool(_mutar_items_presupuesto_json(proy_name, _mut_mv_t, limpiar_widgets=False, ppto_id=ppto_id))
 
     guardar_snapshot_presupuesto(proy_name)
     _sanitizar_dtypes_tasks_y_proyectos()
@@ -1887,13 +2332,14 @@ def reordenar_tareas_partida_por_indices(
     nombre_partida_completo: str,
     nuevos_indices_0based: list[int],
     ambito: str | None = None,
+    ppto_id: str | None = None,
 ) -> bool:
     """
     Reordena las tareas de una Partida según la permutación `nuevos_indices_0based`
     (proveniente de arrastrar y soltar / drag-and-drop), renumerando automáticamente
     Orden (1, 2, 3...) y Codigo_Item (1.01, 1.02, 1.03...).
     """
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
         def _mut_reord_t(items):
             c_pos = _resolver_idx_partida_items(items, idx_partida_1based, nombre_partida_completo)
             if not (0 <= c_pos < len(items)):
@@ -1911,7 +2357,7 @@ def reordenar_tareas_partida_por_indices(
             items[c_pos]["tareas"] = [t_list[i] for i in valid_i]
             return True
 
-        return bool(_mutar_items_presupuesto_json(proy_name, _mut_reord_t, limpiar_widgets=False))
+        return bool(_mutar_items_presupuesto_json(proy_name, _mut_reord_t, limpiar_widgets=False, ppto_id=ppto_id))
 
     guardar_snapshot_presupuesto(proy_name)
     _sanitizar_dtypes_tasks_y_proyectos()
@@ -1956,13 +2402,14 @@ def mover_tareas_seleccionadas_presupuesto(
     selected_indices_0based: list[int],
     direccion: str,
     ambito: str | None = None,
+    ppto_id: str | None = None,
 ) -> tuple[bool, list[int]]:
     """
     Mueve verticalmente una o varias tareas seleccionadas ('subir' o 'bajar') dentro de su Partida,
     preservando su orden relativo, renumerando Codigo_Item y Orden, y devolviendo (movido, nuevos_indices).
     """
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
-        items = obtener_items_presupuesto_proyecto(proy_name)
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
+        items = obtener_items_presupuesto_proyecto(proy_name, ppto_id=ppto_id)
         c_pos = _resolver_idx_partida_items(items, idx_partida_1based, nombre_partida_completo)
         if not (0 <= c_pos < len(items)):
             return False, []
@@ -1990,7 +2437,7 @@ def mover_tareas_seleccionadas_presupuesto(
             its[c_pos]["tareas"] = [its[c_pos]["tareas"][i] for i in perm]
             return True
 
-        _mutar_items_presupuesto_json(proy_name, _mut_mvs, limpiar_widgets=False)
+        _mutar_items_presupuesto_json(proy_name, _mut_mvs, limpiar_widgets=False, ppto_id=ppto_id)
         nuevos_indices = [pos for pos, orig_idx in enumerate(perm) if orig_idx in sel_set]
         return True, nuevos_indices
 
@@ -2035,12 +2482,13 @@ def eliminar_tareas_seleccionadas_presupuesto(
     nombre_partida_completo: str,
     selected_indices_0based: list[int],
     ambito: str | None = None,
+    ppto_id: str | None = None,
 ) -> bool:
     """
     Elimina las tareas seleccionadas dentro de una Partida y renumera las restantes.
     Si se seleccionan todas las tareas de la Partida, deja 1 tarea base vacía ({idx_p}.01).
     """
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
         def _mut_del_t(items):
             c_pos = _resolver_idx_partida_items(items, idx_partida_1based, nombre_partida_completo)
             if not (0 <= c_pos < len(items)):
@@ -2055,7 +2503,7 @@ def eliminar_tareas_seleccionadas_presupuesto(
             items[c_pos]["tareas"] = keep if keep else [_nueva_tarea_json_ppto(f"{c_pos + 1}.01")]
             return True
 
-        return bool(_mutar_items_presupuesto_json(proy_name, _mut_del_t, limpiar_widgets=False))
+        return bool(_mutar_items_presupuesto_json(proy_name, _mut_del_t, limpiar_widgets=False, ppto_id=ppto_id))
 
     if "tasks" not in st.session_state or st.session_state.tasks.empty:
         return False
@@ -2088,12 +2536,13 @@ def mover_partida_presupuesto(
     idx_partida_1based: int,
     direccion: str,
     ambito: str | None = None,
+    ppto_id: str | None = None,
 ) -> bool:
     """
     Intercambia la posición de una Partida completa con la anterior ('subir') o posterior ('bajar'),
     o la traslada a una posición específica (`direccion`), renumerando partidas y tareas.
     """
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
         def _mut_mv_p(items):
             n_it = len(items)
             c_pos = int(idx_partida_1based) - 1
@@ -2111,7 +2560,7 @@ def mover_partida_presupuesto(
             items.insert(t_pos, mov)
             return True
 
-        return bool(_mutar_items_presupuesto_json(proy_name, _mut_mv_p))
+        return bool(_mutar_items_presupuesto_json(proy_name, _mut_mv_p, ppto_id=ppto_id))
 
     guardar_snapshot_presupuesto(proy_name)
     _sanitizar_dtypes_tasks_y_proyectos()
@@ -2204,6 +2653,7 @@ def aplicar_edicion_tabla_presupuesto_partida(
     idx_partida_1based: int,
     nombre_partida_completo: str,
     ambito: str | None = None,
+    ppto_id: str | None = None,
 ):
     """
     Callback on_change para el st.data_editor de cada Partida en '03. PRESUPUESTO'.
@@ -2269,11 +2719,11 @@ def aplicar_edicion_tabla_presupuesto_partida(
                         df_base[col_k] = df_base[col_k].astype(object)
                     df_base.at[r_i, col_k] = safe_str(val)
 
-    params = obtener_parametros_presupuesto_proyecto(proy_name)
+    params = obtener_parametros_presupuesto_proyecto(proy_name, ppto_id=ppto_id)
     tc = params["tc"] if params["tc"] > 0 else 3.42
 
-    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito):
-        items = obtener_items_presupuesto_proyecto(proy_name, tc=tc)
+    if _usar_almacen_presupuesto_json(proy_name, ambito=ambito, ppto_id=ppto_id):
+        items = obtener_items_presupuesto_proyecto(proy_name, tc=tc, ppto_id=ppto_id)
         c_pos = _resolver_idx_partida_items(items, idx_partida_1based, nombre_partida_completo)
         if 0 <= c_pos < len(items):
             t_list = items[c_pos]["tareas"]
@@ -2301,8 +2751,9 @@ def aplicar_edicion_tabla_presupuesto_partida(
                 if "Contratista" in row_ed:
                     t_list[pos_i]["contratista"] = safe_str(row_ed.get("Contratista", "")).strip()
 
+            sel_scope = f"{proy_name}__{ppto_id}" if _es_ppto_secundario_id(proy_name, ppto_id) else proy_name
             if "Sel" in df_base.columns:
-                st.session_state[f"sel_saved_ppto_{proy_name}_{idx_partida_1based}"] = [
+                st.session_state[f"sel_saved_ppto_{sel_scope}_{idx_partida_1based}"] = [
                     int(pos_s)
                     for pos_s, (_, r_s) in enumerate(df_base.iterrows())
                     if to_bool(r_s.get("Sel", False))
@@ -2311,7 +2762,7 @@ def aplicar_edicion_tabla_presupuesto_partida(
                 del st.session_state[base_key]
             c_key = f"c_{base_key}"
             st.session_state[c_key] = st.session_state.get(c_key, 0) + 1
-            _guardar_items_presupuesto_proyecto(proy_name, items)
+            _guardar_items_presupuesto_proyecto(proy_name, items, ppto_id=ppto_id)
         return
 
     _sanitizar_dtypes_tasks_y_proyectos()
@@ -3056,10 +3507,12 @@ def _construir_payload_presupuesto_export(
     gg_pct_override: float = None,
     gestion_pct_override: float = None,
     incluir_igv: bool = None,
+    ppto_id: str | None = None,
 ) -> dict:
-    """Recopila partidas, tareas y totales actualizados del proyecto para exportar a Excel o PDF."""
-    totales = recalcular_totales_presupuesto_proyecto(proy_name)
-    params = obtener_parametros_presupuesto_proyecto(proy_name)
+    """Recopila partidas, tareas y totales actualizados del proyecto (o de la ventana `ppto_id`) para exportar a Excel o PDF."""
+    es_sec = _es_ppto_secundario_id(proy_name, ppto_id)
+    totales = recalcular_totales_presupuesto_proyecto(proy_name, sincronizar_pactado=False, ppto_id=ppto_id)
+    params = obtener_parametros_presupuesto_proyecto(proy_name, ppto_id=ppto_id)
     tc_final = tc if tc is not None else params["tc"]
     if tc_final <= 0:
         tc_final = 3.42
@@ -3085,10 +3538,10 @@ def _construir_payload_presupuesto_export(
     partidas_precargadas = []
     subtotal_casco = 0.0
 
-    usar_items_ppto = _tiene_presupuesto_independiente_guardado(proy_name) or (
+    usar_items_ppto = es_sec or _tiene_presupuesto_independiente_guardado(proy_name) or (
         isinstance(st.session_state.get(f"_ppto_runtime_cache_{proy_name}"), dict)
     )
-    items_exp = obtener_items_presupuesto_proyecto(proy_name, tc=tc_final) if usar_items_ppto else []
+    items_exp = obtener_items_presupuesto_proyecto(proy_name, tc=tc_final, ppto_id=ppto_id) if usar_items_ppto else []
 
     if items_exp:
         for idx_p, p_item in enumerate(items_exp, start=1):
@@ -3225,8 +3678,14 @@ def _construir_payload_presupuesto_export(
     total_soles = round(base_imp + igv_monto, 2)
     total_usd = round(total_soles / tc_final, 2) if tc_final > 0 else 0.0
 
+    titulo_proy_exp = proy_name
+    if es_sec:
+        p_match = next((p for p in obtener_presupuestos_proyecto(proy_name) if p["id"] == ppto_id), None)
+        if p_match and p_match.get("nombre"):
+            titulo_proy_exp = f"{proy_name} — {p_match['nombre']}"
+
     return {
-        "proyecto": proy_name,
+        "proyecto": titulo_proy_exp,
         "cliente": cliente,
         "fecha": fecha,
         "tc": tc_final,
@@ -3238,7 +3697,7 @@ def _construir_payload_presupuesto_export(
         "partidas_precargadas": partidas_precargadas,
         "subtotal_casco": subtotal_casco,
         "gg_pct_eff": gg_pct_eff,
-        "notas_presupuesto": obtener_notas_presupuesto_proyecto(proy_name),
+        "notas_presupuesto": obtener_notas_presupuesto_proyecto(proy_name, ppto_id=ppto_id),
         "gg_monto": gg_monto,
         "util_pct_eff": util_pct_eff,
         "util_monto": util_monto,
@@ -3257,9 +3716,10 @@ def exportar_proyecto_a_formato_venti(
     brand_color: str = None,
     studio_name: str = None,
     logo_bytes: bytes = None,
+    ppto_id: str | None = None,
 ) -> bytes:
     """
-    Exporta el presupuesto actual del proyecto en COTA a un archivo Excel (.xlsx)
+    Exporta el presupuesto actual del proyecto (o de la ventana `ppto_id`) en COTA a un archivo Excel (.xlsx)
     siguiendo el formato de Venti con el color y logo del Estudio.
     """
     payload = _construir_payload_presupuesto_export(
@@ -3268,6 +3728,7 @@ def exportar_proyecto_a_formato_venti(
         gg_pct_override=gg_pct_override,
         gestion_pct_override=gestion_pct_override,
         incluir_igv=incluir_igv,
+        ppto_id=ppto_id,
     )
     partidas = payload["partidas_precargadas"]
     return generar_plantilla_cotizacion_venti(
@@ -3297,9 +3758,10 @@ def exportar_presupuesto_pdf(
     brand_color: str = None,
     studio_name: str = None,
     logo_bytes: bytes = None,
+    ppto_id: str | None = None,
 ) -> bytes:
     """
-    Exporta el presupuesto del proyecto a PDF horizontal (Landscape A4) replicando
+    Exporta el presupuesto del proyecto (o de la ventana `ppto_id`) a PDF horizontal (Landscape A4) replicando
     el mismo formato de Venti con el color y logo del Estudio.
     """
     from fpdf import FPDF
@@ -3312,6 +3774,7 @@ def exportar_presupuesto_pdf(
         gg_pct_override=gg_pct_override,
         gestion_pct_override=gestion_pct_override,
         incluir_igv=incluir_igv,
+        ppto_id=ppto_id,
     )
 
     marca = obtener_marca_estudio()
@@ -4718,6 +5181,7 @@ def aplicar_cotizacion_a_proyecto(
     nombres_partidas_override: dict = None,
     incluir_partidas_vacias: bool = False,
     solo_presupuesto: bool | None = None,
+    ppto_id: str | None = None,
 ) -> dict:
     """
     Importa los datos leídos por `parsear_cotizacion_venti` o `parsear_presupuesto_flexible` para `proy_name`.
@@ -4744,8 +5208,30 @@ def aplicar_cotizacion_a_proyecto(
         if col not in st.session_state.p_info.columns:
             st.session_state.p_info[col] = pd.Series([None] * len(st.session_state.p_info), index=st.session_state.p_info.index, dtype=object)
 
+    es_sec = _es_ppto_secundario_id(proy_name, ppto_id)
     mask_proy = st.session_state.proyectos["Nombre"] == proy_name
-    if actualizar_ficha and modo == "reemplazar" and mask_proy.any():
+    if actualizar_ficha and modo == "reemplazar" and es_sec:
+        pptos_s = obtener_presupuestos_proyecto(proy_name)
+        for p_o in pptos_s:
+            if p_o["id"] == ppto_id:
+                if parsed_data.get("tc", 0.0) > 0:
+                    p_o["tc"] = float(parsed_data["tc"])
+                if parsed_data.get("gg_pct", 0.0) >= 0:
+                    p_o["gg_pct"] = float(parsed_data["gg_pct"])
+                if parsed_data.get("utilidades_pct", 0.0) >= 0:
+                    p_o["utilidades_pct"] = float(parsed_data["utilidades_pct"])
+                if "modo_gg" in parsed_data:
+                    p_o["modo_gg"] = str(parsed_data["modo_gg"])
+                if "monto_fijo_gg" in parsed_data:
+                    p_o["monto_fijo_gg"] = float(parsed_data["monto_fijo_gg"])
+                if "modo_util" in parsed_data:
+                    p_o["modo_util"] = str(parsed_data["modo_util"])
+                if "monto_fijo_util" in parsed_data:
+                    p_o["monto_fijo_util"] = float(parsed_data["monto_fijo_util"])
+                p_o["incluir_igv"] = bool(parsed_data.get("igv_pct", 0.0) > 0)
+                break
+        _persistir_presupuestos_proyecto(proy_name, pptos_s)
+    elif actualizar_ficha and modo == "reemplazar" and mask_proy.any():
         idx_p = st.session_state.proyectos[mask_proy].index[0]
         if parsed_data.get("presupuesto_total", 0.0) > 0:
             if _es_contrato_manual_proyecto(proy_name):
@@ -4775,13 +5261,14 @@ def aplicar_cotizacion_a_proyecto(
         if cli_parsed and not safe_str(st.session_state.proyectos.at[idx_p, "Cliente"]):
             st.session_state.proyectos.at[idx_p, "Cliente"] = cli_parsed
 
-    if solo_presupuesto is not None or _usar_almacen_presupuesto_json(proy_name):
-        eff_solo = bool(solo_presupuesto) if solo_presupuesto is not None else (not obtener_estado_sincronizacion_presupuesto(proy_name))
-        tc_eff = safe_float(parsed_data.get("tc", 0.0), 0.0) if modo == "reemplazar" else _tc_proyecto_default(proy_name)
+    if es_sec or solo_presupuesto is not None or _usar_almacen_presupuesto_json(proy_name, ppto_id=ppto_id):
+        eff_solo = True if es_sec else (bool(solo_presupuesto) if solo_presupuesto is not None else (not obtener_estado_sincronizacion_presupuesto(proy_name)))
+        params_p_imp = obtener_parametros_presupuesto_proyecto(proy_name, ppto_id=ppto_id)
+        tc_eff = safe_float(parsed_data.get("tc", 0.0), 0.0) if modo == "reemplazar" else float(params_p_imp.get("tc", 3.42))
         if tc_eff <= 0:
-            tc_eff = _tc_proyecto_default(proy_name)
+            tc_eff = float(params_p_imp.get("tc", 3.42)) or 3.42
 
-        items_act = [] if modo == "reemplazar" else obtener_items_presupuesto_proyecto(proy_name, tc=tc_eff)
+        items_act = [] if modo == "reemplazar" else obtener_items_presupuesto_proyecto(proy_name, tc=tc_eff, ppto_id=ppto_id)
         partidas_importadas = 0
         tareas_importadas = 0
 
@@ -4840,10 +5327,11 @@ def aplicar_cotizacion_a_proyecto(
             items_act,
             solo_presupuesto=eff_solo,
             sincronizar_si_activo=not eff_solo,
+            ppto_id=ppto_id,
         )
         _limpiar_estado_widgets_ppto(proy_name)
         clear_base_dfs()
-        tot_act = recalcular_totales_presupuesto_proyecto(proy_name, sincronizar_pactado=not eff_solo, _desde_presupuesto_json=True)
+        tot_act = recalcular_totales_presupuesto_proyecto(proy_name, sincronizar_pactado=not eff_solo, _desde_presupuesto_json=True, ppto_id=ppto_id)
         return {
             "partidas_importadas": partidas_importadas,
             "tareas_importadas": tareas_importadas,
@@ -6030,9 +6518,14 @@ def eliminar_nota_predeterminada_presupuesto(texto_nota: str) -> bool:
     return False
 
 
-def obtener_notas_presupuesto_proyecto(proy_name: str) -> list[str]:
-    """Obtiene la lista de notas personalizadas que aparecen debajo del presupuesto del proyecto."""
+def obtener_notas_presupuesto_proyecto(proy_name: str, ppto_id: str | None = None) -> list[str]:
+    """Obtiene la lista de notas personalizadas que aparecen debajo del presupuesto del proyecto (o de `ppto_id`)."""
     if not proy_name:
+        return []
+    if _es_ppto_secundario_id(proy_name, ppto_id):
+        p_obj = next((p for p in obtener_presupuestos_proyecto(proy_name) if p["id"] == ppto_id), None)
+        if p_obj and isinstance(p_obj.get("notas"), list):
+            return [_limpiar_linea_nota_ppto(x) for x in p_obj["notas"] if _limpiar_linea_nota_ppto(x)]
         return []
     df_p = st.session_state.get("proyectos", pd.DataFrame())
     if isinstance(df_p, pd.DataFrame) and not df_p.empty and "Nombre" in df_p.columns:
@@ -6052,8 +6545,8 @@ def obtener_notas_presupuesto_proyecto(proy_name: str) -> list[str]:
     return []
 
 
-def guardar_notas_presupuesto_proyecto(proy_name: str, notas) -> list[str]:
-    """Guarda las notas personalizadas del presupuesto del proyecto (acepta lista o texto multilínea)."""
+def guardar_notas_presupuesto_proyecto(proy_name: str, notas, ppto_id: str | None = None) -> list[str]:
+    """Guarda las notas personalizadas del presupuesto del proyecto (o de la ventana secundaria `ppto_id`)."""
     if isinstance(notas, str):
         lineas_raw = notas.splitlines()
     elif isinstance(notas, list):
@@ -6065,6 +6558,14 @@ def guardar_notas_presupuesto_proyecto(proy_name: str, notas) -> list[str]:
         c = _limpiar_linea_nota_ppto(ln)
         if c and c not in limpias:
             limpias.append(c)
+    if _es_ppto_secundario_id(proy_name, ppto_id):
+        pptos = obtener_presupuestos_proyecto(proy_name)
+        for p_obj in pptos:
+            if p_obj["id"] == ppto_id:
+                p_obj["notas"] = list(limpias)
+                break
+        _persistir_presupuestos_proyecto(proy_name, pptos)
+        return limpias
     st.session_state[f"notas_ppto_proy_{proy_name}"] = list(limpias)
     df_p = st.session_state.get("proyectos", pd.DataFrame())
     if isinstance(df_p, pd.DataFrame) and not df_p.empty and "Nombre" in df_p.columns:
@@ -6080,28 +6581,29 @@ def agregar_nota_presupuesto_proyecto(
     proy_name: str,
     texto_nota: str,
     guardar_como_predeterminado: bool = False,
+    ppto_id: str | None = None,
 ) -> list[str]:
-    """Agrega una nota al presupuesto del proyecto y opcionalmente la guarda como predeterminado."""
+    """Agrega una nota al presupuesto del proyecto (o de `ppto_id`) y opcionalmente la guarda como predeterminado."""
     limp = _limpiar_linea_nota_ppto(texto_nota)
-    actual = obtener_notas_presupuesto_proyecto(proy_name)
+    actual = obtener_notas_presupuesto_proyecto(proy_name, ppto_id=ppto_id)
     if limp and all(x.lower() != limp.lower() for x in actual):
         actual.append(limp)
-        guardar_notas_presupuesto_proyecto(proy_name, actual)
+        guardar_notas_presupuesto_proyecto(proy_name, actual, ppto_id=ppto_id)
     if limp and guardar_como_predeterminado:
         guardar_nota_predeterminada_presupuesto(limp)
     return actual
 
 
-def eliminar_nota_presupuesto_proyecto(proy_name: str, idx_o_texto) -> list[str]:
-    """Elimina una nota del presupuesto del proyecto por índice (0-based) o por texto."""
-    actual = obtener_notas_presupuesto_proyecto(proy_name)
+def eliminar_nota_presupuesto_proyecto(proy_name: str, idx_o_texto, ppto_id: str | None = None) -> list[str]:
+    """Elimina una nota del presupuesto del proyecto (o de `ppto_id`) por índice (0-based) o por texto."""
+    actual = obtener_notas_presupuesto_proyecto(proy_name, ppto_id=ppto_id)
     if isinstance(idx_o_texto, int):
         if 0 <= idx_o_texto < len(actual):
             actual.pop(idx_o_texto)
     else:
         limp = _limpiar_linea_nota_ppto(str(idx_o_texto or ""))
         actual = [x for x in actual if x.lower() != limp.lower()]
-    return guardar_notas_presupuesto_proyecto(proy_name, actual)
+    return guardar_notas_presupuesto_proyecto(proy_name, actual, ppto_id=ppto_id)
 
 
 def _normalizar_item_planificacion_ppto(raw: dict, idx_1b: int) -> dict:

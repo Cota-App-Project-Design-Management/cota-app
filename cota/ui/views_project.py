@@ -104,6 +104,11 @@ from cota.cotizacion import (
     aplicar_edicion_inline_cuadro_pagos,
     aplicar_edicion_tabla_presupuesto_partida,
     asegurar_estructura_presupuesto_proyecto,
+    calcular_consolidado_presupuestos_proyecto,
+    crear_presupuesto_proyecto,
+    eliminar_presupuesto_proyecto,
+    establecer_aprobado_presupuesto_proyecto,
+    obtener_presupuestos_proyecto,
     calcular_resumen_cuadro_pagos_semanales,
     deshacer_presupuesto,
     eliminar_partida_presupuesto,
@@ -142,6 +147,7 @@ from cota.cotizacion import (
     redondear_arriba_100,
     rehacer_presupuesto,
     renombrar_partida_presupuesto,
+    renombrar_presupuesto_proyecto,
     TIPOS_PAGO_CUADRO,
     _extraer_contratista_de_notas,
     obtener_contratistas_disponibles_proyecto,
@@ -2820,10 +2826,11 @@ def _render_barra_sync_presupuesto(proy_name: str, sync_gestion_act: bool, total
 
 def _render_tab_presupuesto(proy_name, proy_data):
     """
-    Pestaña 3: Constructor y Editor de Presupuesto All-in-One dentro de COTA.
-    Permite definir dinámicamente la cantidad de Partidas (1, 2, 3, 4...), sus nombres,
-    y la cantidad de Tareas por cada Partida (1.01, 1.02, 1.03...), reordenarlas verticalmente,
-    asignar Especialidad y Contratista (uso interno), o importar presupuestos de tablas / Excel / CSV.
+    Pestaña 3: Constructor y Editor de Presupuestos All-in-One dentro de COTA.
+    Soporta múltiples presupuestos por proyecto separados en ventanas (pestañas):
+    - Presupuesto Principal: sincronizable opcionalmente con 05. Partidas y Tareas y 06. Cuadro de Pagos.
+    - Presupuestos Secundarios: independientes para cotizar, importar y exportar Excel/PDF.
+    - Todos los presupuestos marcados como Aprobados suman al Contrato, GG, Utilidades y Finanzas.
     """
     sync_gestion_act = obtener_estado_sincronizacion_presupuesto(proy_name)
     st.session_state[f"_ppto_indep_ui_{proy_name}"] = not sync_gestion_act
@@ -2843,16 +2850,24 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 st.session_state.proyectos.at[idx_p_sync, "GG_Pct"] = float(safe_float(st.session_state.get(f"cfg_gg_pct_{proy_name}"), 2.0))
             if f"cfg_util_pct_{proy_name}" in st.session_state and st.session_state.get(f"cfg_modo_util_{proy_name}", "pct") == "pct":
                 st.session_state.proyectos.at[idx_p_sync, "Utilidades_Pct"] = float(safe_float(st.session_state.get(f"cfg_util_pct_{proy_name}"), 15.0))
-    totales = recalcular_totales_presupuesto_proyecto(proy_name, sincronizar_pactado=sync_gestion_act)
-    params = obtener_parametros_presupuesto_proyecto(proy_name)
 
-    items_ppto = obtener_items_presupuesto_proyecto(proy_name, tc=totales.get("tc", 3.42))
+    tot_prin = recalcular_totales_presupuesto_proyecto(proy_name, sincronizar_pactado=sync_gestion_act)
+    pptos_list = obtener_presupuestos_proyecto(proy_name)
+    cons = calcular_consolidado_presupuestos_proyecto(proy_name)
 
-    safe_fn_p = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in proy_name).strip("_") or "Proyecto"
-    col_tit_p, col_undo, col_imp_top, col_exp_x, col_exp_pdf = st.columns([3.7, 1.6, 1.7, 1.5, 1.5])
-    with col_tit_p:
+    c_hdr_l, c_hdr_r = st.columns([7.5, 2.5])
+    with c_hdr_l:
         st.markdown("### 📐 PRESUPUESTO Y COTIZACIÓN DEL PROYECTO")
-        if sync_gestion_act:
+        if len(pptos_list) > 1:
+            aprob_noms = ", ".join(cons.get("aprobados_nombres", [])) or "Ninguno"
+            st.caption(
+                f"📊 **Consolidado Aprobado ({cons['aprobados_count']}/{cons['total_presupuestos']}):** "
+                f"Contrato **{format_currency(cons['presupuesto_total'])}** · "
+                f"GG **{format_currency(cons['gg_monto'])}** · "
+                f"Utilidades **{format_currency(cons['utilidades_monto'])}** · "
+                f"*Incluidos: {aprob_noms}*"
+            )
+        elif sync_gestion_act:
             st.caption(
                 "Define partidas, tareas, metrados y precios unitarios en tiempo real. "
                 "Sincronización opcional **activada** hacia **05. PARTIDAS Y TAREAS** y **06. COBROS & FINANZAS** (conservando avances)."
@@ -2862,44 +2877,188 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 "Define partidas, tareas, metrados y precios unitarios de forma independiente para actualizar el contrato y Finanzas "
                 "sin alterar tus avances en **05. PARTIDAS Y TAREAS** ni pagos en **06. COBROS & FINANZAS**."
             )
-        if totales.get("contrato_manual") and safe_float(totales.get("total_calculado_partidas", 0.0), 0.0) > 0.0:
+        if tot_prin.get("contrato_manual") and safe_float(tot_prin.get("total_calculado_partidas", 0.0), 0.0) > 0.0:
             c_cm_msg, c_cm_btn = st.columns([3.2, 1.8])
             with c_cm_msg:
                 st.caption(
-                    f"💼 Contrato fijado manualmente en **{format_currency(totales.get('presupuesto_total', 0.0))}** "
-                    f"(calculado por partidas: {format_currency(totales.get('total_calculado_partidas', 0.0))})."
+                    f"💼 Contrato fijado manualmente en **{format_currency(tot_prin.get('presupuesto_total', 0.0))}** "
+                    f"(calculado por presupuestos aprobados: {format_currency(tot_prin.get('total_calculado_partidas', 0.0))})."
                 )
             with c_cm_btn:
                 if st.button("🔄 Usar calculado", key=f"btn_reset_contrato_calc_{proy_name}", use_container_width=True):
                     guardar_valor_contrato_proyecto(
                         proy_name,
-                        safe_float(totales.get("total_calculado_partidas", 0.0), 0.0),
+                        safe_float(tot_prin.get("total_calculado_partidas", 0.0), 0.0),
                         manual=False,
                     )
                     recalcular_totales_presupuesto_proyecto(proy_name)
                     st.rerun()
+
+    with c_hdr_r:
+        st.markdown("<div style='padding-top: 8px;'></div>", unsafe_allow_html=True)
+        with st.popover("➕ Nuevo Presupuesto", use_container_width=True):
+            st.markdown("##### ➕ Crear Nueva Ventana de Presupuesto")
+            st.caption("Agrega adicionales, alternativas o sub-presupuestos separados en pestañas.")
+            rst_np_win = st.session_state.get(f"rst_new_ppto_win_{proy_name}", 0)
+            nuevo_nom_ppto = st.text_input(
+                "Nombre del presupuesto",
+                placeholder=f"Ej: Presupuesto {len(pptos_list) + 1} / Adicional / Opción B",
+                key=f"in_new_ppto_nom_{proy_name}_{rst_np_win}",
+            )
+            origen_opts = ["__blank__"] + [p["id"] for p in pptos_list]
+            origen_map = {"__blank__": "📄 En blanco (estructura inicial)"}
+            for p_opt in pptos_list:
+                origen_map[p_opt["id"]] = f"📋 Duplicar desde: {p_opt['nombre']}"
+            origen_sel = st.selectbox(
+                "Base inicial",
+                options=origen_opts,
+                format_func=lambda x: origen_map.get(x, x),
+                key=f"sel_new_ppto_src_{proy_name}_{rst_np_win}",
+            )
+            nuevo_aprob = st.checkbox(
+                "✅ Marcar como Aprobado (sumar al contrato y Finanzas)",
+                value=False,
+                key=f"chk_new_ppto_aprob_{proy_name}_{rst_np_win}",
+                help="Si queda desmarcado, funciona como borrador/alternativa y no suma al contrato ni a Finanzas.",
+            )
+            if st.button("✅ CREAR PRESUPUESTO", type="primary", use_container_width=True, key=f"btn_create_ppto_{proy_name}"):
+                creado = crear_presupuesto_proyecto(
+                    proy_name=proy_name,
+                    nombre=(nuevo_nom_ppto or "").strip(),
+                    duplicar_desde_id=(None if origen_sel == "__blank__" else origen_sel),
+                    aprobado=bool(nuevo_aprob),
+                )
+                st.session_state[f"rst_new_ppto_win_{proy_name}"] = rst_np_win + 1
+                st.toast(f"📄 Presupuesto '{creado['nombre']}' creado.", icon="📄")
+                st.rerun()
+
+    tab_labels = []
+    for p_it in pptos_list:
+        ico_p = "⭐" if p_it.get("es_principal") else "📄"
+        est_p = "✅ Aprobado" if p_it.get("aprobado") else "Borrador"
+        tab_labels.append(f"{ico_p} {p_it.get('nombre', 'Presupuesto')} ({est_p})")
+
+    ppto_tabs = st.tabs(tab_labels)
+    for t_win, p_obj in zip(ppto_tabs, pptos_list):
+        with t_win:
+            _render_ventana_presupuesto(proy_name, proy_data, p_obj, len(pptos_list), sync_gestion_act)
+
+
+def _render_ventana_presupuesto(proy_name, proy_data, ppto_obj, total_pptos, sync_gestion_act):
+    """
+    Pestaña 3: Constructor y Editor de Presupuesto All-in-One dentro de COTA.
+    Permite definir dinámicamente la cantidad de Partidas (1, 2, 3, 4...), sus nombres,
+    y la cantidad de Tareas por cada Partida (1.01, 1.02, 1.03...), reordenarlas verticalmente,
+    asignar Especialidad y Contratista (uso interno), o importar presupuestos de tablas / Excel / CSV.
+    """
+    ppto_id = safe_str(ppto_obj.get("id", "ppto_1")) or "ppto_1"
+    ppto_nombre = safe_str(ppto_obj.get("nombre", "Presupuesto Principal")) or "Presupuesto Principal"
+    es_principal = bool(ppto_obj.get("es_principal", False))
+    esta_aprobado = bool(ppto_obj.get("aprobado", es_principal))
+    ppto_id_arg = None if es_principal else ppto_id
+    scope_k = proy_name if es_principal else f"{proy_name}__{ppto_id}"
+    totales = recalcular_totales_presupuesto_proyecto(
+        proy_name,
+        sincronizar_pactado=(sync_gestion_act if es_principal else False),
+        ppto_id=ppto_id_arg,
+    )
+    params = obtener_parametros_presupuesto_proyecto(proy_name, ppto_id=ppto_id_arg)
+
+    items_ppto = obtener_items_presupuesto_proyecto(proy_name, tc=totales.get("tc", 3.42), ppto_id=ppto_id_arg)
+
+    safe_fn_base = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in proy_name).strip("_") or "Proyecto"
+    safe_fn_sub = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in ppto_nombre).strip("_") or ppto_id
+    safe_fn_p = safe_fn_base if es_principal else f"{safe_fn_base}_{safe_fn_sub}"
+
+    with st.container(border=True):
+        if es_principal:
+            c_win_info, c_win_aprob, c_win_ren = st.columns([4.8, 3.4, 1.8])
+            c_win_del = None
+        else:
+            c_win_info, c_win_aprob, c_win_ren, c_win_del = st.columns([3.8, 3.0, 1.6, 1.6])
+        with c_win_info:
+            badge_tipo = "⭐ Principal" if es_principal else "📄 Adicional / Alternativa"
+            badge_est = "✅ APROBADO" if esta_aprobado else "📝 BORRADOR"
+            badge_bg = "#E8F5E9" if esta_aprobado else "#F4EFE6"
+            badge_fg = "#2E7D32" if esta_aprobado else "#6E665E"
+            st.markdown(
+                f"<div style='display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding-top:4px;'>"
+                f"<span style='font-size:15px; font-weight:800; color:#262320;'>{html_lib.escape(ppto_nombre)}</span>"
+                f"<span style='font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; background:#F0ECE1; color:#5A534A;'>{badge_tipo}</span>"
+                f"<span style='font-size:11px; font-weight:800; padding:2px 8px; border-radius:999px; background:{badge_bg}; color:{badge_fg};'>{badge_est}</span>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        with c_win_aprob:
+            k_tog_aprob = f"tog_aprob_ppto_{scope_k}"
+            if k_tog_aprob not in st.session_state or bool(st.session_state[k_tog_aprob]) != esta_aprobado:
+                st.session_state[k_tog_aprob] = esta_aprobado
+
+            def _on_toggle_aprob(pid=ppto_id, k_t=k_tog_aprob, nom_p=ppto_nombre):
+                nuevo_ap = bool(st.session_state.get(k_t, False))
+                establecer_aprobado_presupuesto_proyecto(proy_name, pid, nuevo_ap)
+                if nuevo_ap:
+                    st.toast(f"✅ '{nom_p}' aprobado: ahora suma al contrato y Finanzas.", icon="✅")
+                else:
+                    st.toast(f"📝 '{nom_p}' marcado como borrador: no suma al contrato ni a Finanzas.", icon="📝")
+
+            st.toggle(
+                "✅ Aprobado (suma al contrato y Finanzas)",
+                key=k_tog_aprob,
+                on_change=_on_toggle_aprob,
+                help="Actívalo para que este presupuesto sume al Valor del Contrato, GG, Utilidades y Finanzas del proyecto.",
+            )
+        with c_win_ren:
+            with st.popover("✏️ Renombrar", use_container_width=True):
+                nuevo_n_w = st.text_input(
+                    "Nuevo nombre:",
+                    value=ppto_nombre,
+                    key=f"in_ren_ppto_{scope_k}",
+                )
+                if st.button("GUARDAR NOMBRE", type="primary", use_container_width=True, key=f"btn_ren_ppto_{scope_k}"):
+                    if nuevo_n_w and nuevo_n_w.strip():
+                        renombrar_presupuesto_proyecto(proy_name, ppto_id, nuevo_n_w.strip())
+                        st.toast("✏️ Nombre actualizado", icon="✏️")
+                        st.rerun()
+        if not es_principal:
+            with c_win_del:
+                with st.popover("🗑️ Eliminar", use_container_width=True):
+                    st.warning(f"¿Eliminar la ventana **{ppto_nombre}**? Esta acción no afecta el Presupuesto Principal ni 05/06.")
+                    if st.button("CONFIRMAR ELIMINACIÓN", type="primary", use_container_width=True, key=f"btn_del_ppto_win_{scope_k}"):
+                        if eliminar_presupuesto_proyecto(proy_name, ppto_id):
+                            st.toast(f"🗑️ Presupuesto '{ppto_nombre}' eliminado", icon="🗑️")
+                            st.rerun()
+
+    col_tit_p, col_undo, col_imp_top, col_exp_x, col_exp_pdf = st.columns([3.7, 1.6, 1.7, 1.5, 1.5])
+    with col_tit_p:
+        if es_principal:
+            st.caption(
+                "⭐ **Presupuesto Principal:** puede sincronizarse opcionalmente con **05. PARTIDAS Y TAREAS** y **06. COBROS & FINANZAS**."
+            )
+        else:
+            st.caption(
+                "📄 **Presupuesto secundario:** independiente para cotizar y exportar Excel/PDF. No modifica **05. Partidas y Tareas** ni **06. Cuadro de Pagos**."
+            )
     with col_undo:
-        st.markdown("<div style='padding-top: 8px;'></div>", unsafe_allow_html=True)
-        cu1, cu2 = st.columns(2)
-        with cu1:
-            can_undo = puede_deshacer_presupuesto(proy_name)
-            if st.button("↩️ Deshacer", key=f"btn_undo_ppto_{proy_name}", disabled=not can_undo, help="Deshacer último cambio en el presupuesto (como en Excel)", use_container_width=True):
-                if deshacer_presupuesto(proy_name):
-                    st.toast("↩️ Cambio deshecho", icon="↩️")
-                    st.rerun()
-        with cu2:
-            can_redo = puede_rehacer_presupuesto(proy_name)
-            if st.button("↪️ Rehacer", key=f"btn_redo_ppto_{proy_name}", disabled=not can_redo, help="Rehacer cambio deshecho", use_container_width=True):
-                if rehacer_presupuesto(proy_name):
-                    st.toast("↪️ Cambio rehecho", icon="↪️")
-                    st.rerun()
+        if es_principal:
+            cu1, cu2 = st.columns(2)
+            with cu1:
+                can_undo = puede_deshacer_presupuesto(proy_name)
+                if st.button("↩️ Deshacer", key=f"btn_undo_ppto_{scope_k}", disabled=not can_undo, help="Deshacer último cambio en el presupuesto (como en Excel)", use_container_width=True):
+                    if deshacer_presupuesto(proy_name):
+                        st.toast("↩️ Cambio deshecho", icon="↩️")
+                        st.rerun()
+            with cu2:
+                can_redo = puede_rehacer_presupuesto(proy_name)
+                if st.button("↪️ Rehacer", key=f"btn_redo_ppto_{scope_k}", disabled=not can_redo, help="Rehacer cambio deshecho", use_container_width=True):
+                    if rehacer_presupuesto(proy_name):
+                        st.toast("↪️ Cambio rehecho", icon="↪️")
+                        st.rerun()
     with col_imp_top:
-        st.markdown("<div style='padding-top: 8px;'></div>", unsafe_allow_html=True)
-        if st.button("📥 IMPORTAR PRESUPUESTO", key=f"btn_toggle_imp_ppto_{proy_name}", use_container_width=True):
-            st.session_state[f"show_imp_ppto_{proy_name}"] = not st.session_state.get(f"show_imp_ppto_{proy_name}", False)
+        if st.button("📥 IMPORTAR PRESUPUESTO", key=f"btn_toggle_imp_ppto_{scope_k}", use_container_width=True):
+            st.session_state[f"show_imp_ppto_{scope_k}"] = not st.session_state.get(f"show_imp_ppto_{scope_k}", False)
     with col_exp_x:
-        st.markdown("<div style='padding-top: 8px;'></div>", unsafe_allow_html=True)
-        xlsx_export_bytes = exportar_proyecto_a_formato_venti(proy_name)
+        xlsx_export_bytes = exportar_proyecto_a_formato_venti(proy_name, ppto_id=ppto_id_arg)
         st.download_button(
             "📥 EXCEL (.XLSX)",
             data=xlsx_export_bytes,
@@ -2907,25 +3066,25 @@ def _render_tab_presupuesto(proy_name, proy_data):
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary",
             use_container_width=True,
-            key=f"btn_exp_excel_top_{proy_name}",
+            key=f"btn_exp_excel_top_{scope_k}",
         )
     with col_exp_pdf:
-        st.markdown("<div style='padding-top: 8px;'></div>", unsafe_allow_html=True)
-        pdf_export_bytes = exportar_presupuesto_pdf(proy_name)
+        pdf_export_bytes = exportar_presupuesto_pdf(proy_name, ppto_id=ppto_id_arg)
         st.download_button(
             "📄 PDF (.PDF)",
             data=pdf_export_bytes,
             file_name=f"Presupuesto_{safe_fn_p}.pdf",
             mime="application/pdf",
             use_container_width=True,
-            key=f"btn_exp_pdf_top_{proy_name}",
+            key=f"btn_exp_pdf_top_{scope_k}",
         )
 
-    # Control de sincronización opcional Presupuesto <-> Gestión (05 y 06)
-    _render_barra_sync_presupuesto(proy_name, sync_gestion_act, totales)
+    # Control de sincronización opcional Presupuesto <-> Gestión (05 y 06) solo para Principal
+    if es_principal:
+        _render_barra_sync_presupuesto(proy_name, sync_gestion_act, totales)
 
     # Panel Importador Inteligente de Presupuesto
-    if st.session_state.get(f"show_imp_ppto_{proy_name}", False):
+    if st.session_state.get(f"show_imp_ppto_{scope_k}", False):
         with st.container(border=True):
             ci_1, ci_2 = st.columns([8.5, 1.5])
             with ci_1:
@@ -2935,8 +3094,8 @@ def _render_tab_presupuesto(proy_name, proy_data):
                     "o sube un archivo `.xlsx` / `.csv` / `.pdf`. El sistema la transformará automáticamente al formato oficial de COTA."
                 )
             with ci_2:
-                if st.button("✖ Cerrar", key=f"btn_close_imp_ppto_{proy_name}", use_container_width=True):
-                    st.session_state[f"show_imp_ppto_{proy_name}"] = False
+                if st.button("✖ Cerrar", key=f"btn_close_imp_ppto_{scope_k}", use_container_width=True):
+                    st.session_state[f"show_imp_ppto_{scope_k}"] = False
                     st.rerun()
 
             fuente_imp = st.radio(
@@ -2944,7 +3103,7 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 options=["texto", "archivo"],
                 format_func=lambda x: "📋 Pegar Tabla" if x == "texto" else "📁 Subir archivo (.xlsx / .xls / .csv / .pdf)",
                 horizontal=True,
-                key=f"rad_fuente_ppto_{proy_name}",
+                key=f"rad_fuente_ppto_{scope_k}",
             )
 
             parsed_imp = None
@@ -2961,7 +3120,7 @@ def _render_tab_presupuesto(proy_name, proy_data):
                         "| 2 | PISOS Y REVESTIMIENTOS | | | | |\n"
                         "| 2.01 | Instalación de piso porcelanato | m2 | 60.00 | 95.00 | 5700.00 |"
                     ),
-                    key=f"txt_spark_in_{proy_name}",
+                    key=f"txt_spark_in_{scope_k}",
                 )
                 if txt_spark and txt_spark.strip():
                     parsed_imp = parsear_presupuesto_flexible(txt_spark, tc_default=float(params["tc"]))
@@ -2969,7 +3128,7 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 up_f_ppto = st.file_uploader(
                     "Selecciona el archivo (.xlsx, .xls, .csv, .pdf):",
                     type=["xlsx", "xls", "csv", "pdf"],
-                    key=f"up_f_ppto_in_{proy_name}",
+                    key=f"up_f_ppto_in_{scope_k}",
                 )
                 if up_f_ppto is not None:
                     parsed_imp = parsear_presupuesto_flexible(up_f_ppto, tc_default=float(params["tc"]))
@@ -2983,7 +3142,10 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 n_p_det = len(parsed_imp["partidas"])
                 n_t_det = sum(len(p.get("tareas", [])) for p in parsed_imp["partidas"])
                 st.markdown("---")
-                es_modo_reemplazar = (st.session_state.get(f"rad_modo_imp_ppto_{proy_name}", "reemplazar") == "reemplazar")
+                if es_principal:
+                    es_modo_reemplazar = (st.session_state.get(f"rad_modo_imp_ppto_{proy_name}", "reemplazar") == "reemplazar")
+                else:
+                    es_modo_reemplazar = (st.session_state.get(f"rad_modo_imp_ppto_{scope_k}", "reemplazar") == "reemplazar")
                 if es_modo_reemplazar:
                     st.markdown("###### ⚙️ Ajustar Parámetros de Gastos Generales y Utilidades")
                 c_imp_g1, c_imp_g2, c_imp_g3, c_imp_g4 = (st.columns([1.3, 1.3, 1.1, 1.0]) if es_modo_reemplazar else (None, None, None, None))
@@ -3005,15 +3167,15 @@ def _render_tab_presupuesto(proy_name, proy_data):
                         options=["pct", "monto"],
                         format_func=lambda x: "% Casco" if x == "pct" else "Monto Fijo (S/)",
                         horizontal=True,
-                        key=f"rad_modo_gg_imp_tab_{proy_name}",
+                        key=f"rad_modo_gg_imp_tab_{scope_k}",
                     )
                     if modo_gg_imp_tab == "pct":
-                        in_gg_pct = st.number_input("% GG", value=float(parsed_imp.get("gg_pct", 2.0)), min_value=0.0, max_value=100.0, step=0.5, format="%.1f", key=f"in_gg_pct_tab_{proy_name}")
+                        in_gg_pct = st.number_input("% GG", value=float(parsed_imp.get("gg_pct", 2.0)), min_value=0.0, max_value=100.0, step=0.5, format="%.1f", key=f"in_gg_pct_tab_{scope_k}")
                         m_gg_imp_calc = redondear_arriba_10(parsed_imp["subtotal_casco"] * (in_gg_pct / 100.0))
                         pct_gg_imp_calc = round(float(in_gg_pct), 2)
                         monto_fijo_gg_tab = 0.0
                     else:
-                        in_gg_monto = st.number_input("Monto GG (S/)", value=float(parsed_imp.get("gg_monto", 0.0)), min_value=0.0, step=10.0, format="%.2f", key=f"in_gg_monto_tab_{proy_name}")
+                        in_gg_monto = st.number_input("Monto GG (S/)", value=float(parsed_imp.get("gg_monto", 0.0)), min_value=0.0, step=10.0, format="%.2f", key=f"in_gg_monto_tab_{scope_k}")
                         m_gg_imp_calc = redondear_arriba_10(in_gg_monto)
                         pct_gg_imp_calc = round((m_gg_imp_calc / parsed_imp["subtotal_casco"] * 100.0) if parsed_imp["subtotal_casco"] > 0 else 0.0, 2)
                         monto_fijo_gg_tab = m_gg_imp_calc
@@ -3024,25 +3186,25 @@ def _render_tab_presupuesto(proy_name, proy_data):
                         options=["pct", "monto"],
                         format_func=lambda x: "% Casco" if x == "pct" else "Monto Fijo (S/)",
                         horizontal=True,
-                        key=f"rad_modo_util_imp_tab_{proy_name}",
+                        key=f"rad_modo_util_imp_tab_{scope_k}",
                     )
                     if modo_util_imp_tab == "pct":
-                        in_util_pct = st.number_input("% Util.", value=float(parsed_imp.get("utilidades_pct", 15.0)), min_value=0.0, max_value=100.0, step=0.5, format="%.1f", key=f"in_util_pct_tab_{proy_name}")
+                        in_util_pct = st.number_input("% Util.", value=float(parsed_imp.get("utilidades_pct", 15.0)), min_value=0.0, max_value=100.0, step=0.5, format="%.1f", key=f"in_util_pct_tab_{scope_k}")
                         m_util_imp_calc = redondear_arriba_100(parsed_imp["subtotal_casco"] * (in_util_pct / 100.0))
                         pct_util_imp_calc = round(float(in_util_pct), 2)
                         monto_fijo_util_tab = 0.0
                     else:
-                        in_util_monto = st.number_input("Monto Util. (S/)", value=float(parsed_imp.get("utilidades_monto", 0.0)), min_value=0.0, step=100.0, format="%.2f", key=f"in_util_monto_tab_{proy_name}")
+                        in_util_monto = st.number_input("Monto Util. (S/)", value=float(parsed_imp.get("utilidades_monto", 0.0)), min_value=0.0, step=100.0, format="%.2f", key=f"in_util_monto_tab_{scope_k}")
                         m_util_imp_calc = redondear_arriba_100(in_util_monto)
                         pct_util_imp_calc = round((m_util_imp_calc / parsed_imp["subtotal_casco"] * 100.0) if parsed_imp["subtotal_casco"] > 0 else 0.0, 2)
                         monto_fijo_util_tab = m_util_imp_calc
                 if es_modo_reemplazar:
                   with c_imp_g3:
-                    in_tc_tab = st.number_input("TC", value=float(parsed_imp.get("tc", params["tc"])), min_value=1.0, max_value=10.0, step=0.01, format="%.2f", key=f"in_tc_tab_{proy_name}")
+                    in_tc_tab = st.number_input("TC", value=float(parsed_imp.get("tc", params["tc"])), min_value=1.0, max_value=10.0, step=0.01, format="%.2f", key=f"in_tc_tab_{scope_k}")
                 if es_modo_reemplazar:
                   with c_imp_g4:
                     st.markdown("<div style='padding-top: 26px;'></div>", unsafe_allow_html=True)
-                    in_igv_tab = st.checkbox("IGV (18%)", value=bool(parsed_imp.get("igv_pct", 0.0) > 0 or parsed_imp.get("incluir_igv", False)), key=f"in_igv_tab_{proy_name}")
+                    in_igv_tab = st.checkbox("IGV (18%)", value=bool(parsed_imp.get("igv_pct", 0.0) > 0 or parsed_imp.get("incluir_igv", False)), key=f"in_igv_tab_{scope_k}")
 
                 # Recalcular valores ajustados
                 parsed_imp["modo_gg"] = modo_gg_imp_tab
@@ -3075,15 +3237,18 @@ def _render_tab_presupuesto(proy_name, proy_data):
                     options=["reemplazar", "agregar"],
                     format_func=lambda x: "🔄 Reemplazar el presupuesto actual del proyecto" if x == "reemplazar" else "➕ Agregar a las partidas actuales",
                     horizontal=True,
-                    key=f"rad_modo_imp_ppto_{proy_name}",
+                    key=f"rad_modo_imp_ppto_{scope_k}",
                 )
-                sincronizar_en_import = st.checkbox(
-                    "🔗 Integrar también con Gestión (05. Partidas/Tareas y 06. Cuadro de Pagos, conservando avances)",
-                    value=sync_gestion_act,
-                    key=f"chk_sync_imp_ppto_{proy_name}",
-                    help="Desmarcado = actualiza solo 03. Presupuesto y las finanzas del proyecto sin modificar lo avanzado en procesos ni los pagos.",
-                )
-                if st.button("✅ TRANSFORMAR Y CARGAR EN EL PRESUPUESTO", type="primary", use_container_width=True, key=f"btn_apply_spark_{proy_name}"):
+                if es_principal:
+                    sincronizar_en_import = st.checkbox(
+                        "🔗 Integrar también con Gestión (05. Partidas/Tareas y 06. Cuadro de Pagos, conservando avances)",
+                        value=sync_gestion_act,
+                        key=f"chk_sync_imp_ppto_{proy_name}",
+                        help="Desmarcado = actualiza solo 03. Presupuesto y las finanzas del proyecto sin modificar lo avanzado en procesos ni los pagos.",
+                    )
+                else:
+                    sincronizar_en_import = False
+                if st.button("✅ TRANSFORMAR Y CARGAR EN EL PRESUPUESTO", type="primary", use_container_width=True, key=f"btn_apply_spark_{scope_k}"):
                     res_imp = aplicar_cotizacion_a_proyecto(
                         proy_name=proy_name,
                         parsed_data=parsed_imp,
@@ -3091,8 +3256,9 @@ def _render_tab_presupuesto(proy_name, proy_data):
                         actualizar_ficha=(modo_aplicar == "reemplazar"),
                         incluir_partidas_vacias=True,
                         solo_presupuesto=(not sincronizar_en_import),
+                        ppto_id=ppto_id_arg,
                     )
-                    st.session_state[f"show_imp_ppto_{proy_name}"] = False
+                    st.session_state[f"show_imp_ppto_{scope_k}"] = False
                     st.success(f"Presupuesto cargado con éxito: {res_imp['partidas_importadas']} partidas y {res_imp['tareas_importadas']} tareas.")
                     st.rerun()
 
@@ -3101,15 +3267,15 @@ def _render_tab_presupuesto(proy_name, proy_data):
         st.markdown("##### ⚙️ Configuración de Presupuesto")
         c_cfg1, c_cfg2, c_cfg3, c_cfg4, c_cfg_hon, c_cfg5 = st.columns([1.5, 1.2, 2.1, 2.1, 1.6, 1.1])
 
-        key_tc = f"cfg_tc_ppto_{proy_name}"
-        key_modo_gg = f"cfg_modo_gg_{proy_name}"
-        key_gg_pct = f"cfg_gg_pct_{proy_name}"
-        key_gg_monto = f"cfg_gg_monto_{proy_name}"
-        key_modo_util = f"cfg_modo_util_{proy_name}"
-        key_util_pct = f"cfg_util_pct_{proy_name}"
-        key_util_monto = f"cfg_util_monto_{proy_name}"
-        key_hon = f"cfg_hon_diseno_{proy_name}"
-        key_igv = f"cfg_igv_chk_{proy_name}"
+        key_tc = f"cfg_tc_ppto_{scope_k}"
+        key_modo_gg = f"cfg_modo_gg_{scope_k}"
+        key_gg_pct = f"cfg_gg_pct_{scope_k}"
+        key_gg_monto = f"cfg_gg_monto_{scope_k}"
+        key_modo_util = f"cfg_modo_util_{scope_k}"
+        key_util_pct = f"cfg_util_pct_{scope_k}"
+        key_util_monto = f"cfg_util_monto_{scope_k}"
+        key_hon = f"cfg_hon_diseno_{scope_k}"
+        key_igv = f"cfg_igv_chk_{scope_k}"
 
         hon_actual = safe_float(proy_data.get("Honorarios_Diseno", 0.0), 0.0)
 
@@ -3132,8 +3298,9 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 monto_fijo_gg=gg_monto_val,
                 modo_util=modo_util_val,
                 monto_fijo_util=util_monto_val,
+                ppto_id=ppto_id_arg,
             )
-            if key_hon in st.session_state and "proyectos" in st.session_state and not st.session_state.proyectos.empty:
+            if es_principal and key_hon in st.session_state and "proyectos" in st.session_state and not st.session_state.proyectos.empty:
                 st.session_state.proyectos["Honorarios_Diseno"] = pd.to_numeric(
                     st.session_state.proyectos.get("Honorarios_Diseno", 0.0), errors="coerce"
                 ).fillna(0.0).astype(float)
@@ -3145,11 +3312,11 @@ def _render_tab_presupuesto(proy_name, proy_data):
             st.markdown("<div style='padding-top: 27px;'></div>", unsafe_allow_html=True)
             if st.button(
                 "➕ Agregar Partida",
-                key=f"btn_add_partida_{proy_name}",
+                key=f"btn_add_partida_{scope_k}",
                 use_container_width=True,
                 help="Agrega una nueva partida principal al presupuesto con sus tareas iniciales.",
             ):
-                agregar_partida_presupuesto(proy_name, n_tareas_default=3, ambito="presupuesto")
+                agregar_partida_presupuesto(proy_name, n_tareas_default=3, ambito="presupuesto", ppto_id=ppto_id_arg)
                 st.rerun()
         with c_cfg2:
             st.number_input(
@@ -3237,6 +3404,7 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 step=100.0,
                 format="%.2f",
                 key=key_hon,
+                disabled=(not es_principal),
                 on_change=_on_change_params_ppto,
                 help="Honorarios de diseño del proyecto (se reflejan en el Resumen y Finanzas).",
             )
@@ -3251,8 +3419,12 @@ def _render_tab_presupuesto(proy_name, proy_data):
             )
 
     # Recargar métricas actualizadas
-    totales = recalcular_totales_presupuesto_proyecto(proy_name, sincronizar_pactado=sync_gestion_act)
-    items_ppto = obtener_items_presupuesto_proyecto(proy_name, tc=totales.get("tc", 3.42))
+    totales = recalcular_totales_presupuesto_proyecto(
+        proy_name,
+        sincronizar_pactado=(sync_gestion_act if es_principal else False),
+        ppto_id=ppto_id_arg,
+    )
+    items_ppto = obtener_items_presupuesto_proyecto(proy_name, tc=totales.get("tc", 3.42), ppto_id=ppto_id_arg)
     n_parts_ppto = len(items_ppto)
     total_tareas_proy = sum(len(it.get("tareas", []) or []) for it in items_ppto)
 
@@ -3329,18 +3501,18 @@ def _render_tab_presupuesto(proy_name, proy_data):
         })
 
         with st.container(border=True):
-            base_ppto_key = f"base_df_ppto_{proy_name}_{idx_p}"
+            base_ppto_key = f"base_df_ppto_{scope_k}_{idx_p}"
             c_ppto_key = f"c_{base_ppto_key}"
             c_ppto_val = st.session_state.get(c_ppto_key, 0)
-            w_ppto_key = f"ed_ppto_{proy_name}_{idx_p}_{c_ppto_val}"
-            sel_saved_key = f"sel_saved_ppto_{proy_name}_{idx_p}"
-            sel_ver_key = f"sel_ver_ppto_{proy_name}_{idx_p}"
+            w_ppto_key = f"ed_ppto_{scope_k}_{idx_p}_{c_ppto_val}"
+            sel_saved_key = f"sel_saved_ppto_{scope_k}_{idx_p}"
+            sel_ver_key = f"sel_ver_ppto_{scope_k}_{idx_p}"
 
             # Cabecera de la Partida: Nombre editable + N° de Tareas editable + Sub Total, Mix, Mover y Eliminar Partida
             cp_nom, cp_cnt, cp_sub, cp_mix, cp_mv = st.columns([3.1, 1.5, 1.6, 1.0, 2.8])
 
-            key_pnom = f"ppto_pnom_{proy_name}_{idx_p}"
-            key_ntasks = f"ppto_ntasks_{proy_name}_{idx_p}"
+            key_pnom = f"ppto_pnom_{scope_k}_{idx_p}"
+            key_ntasks = f"ppto_ntasks_{scope_k}_{idx_p}"
 
             # Sincronizar el widget de N° de Tareas con la cantidad real de filas de esta partida
             st.session_state[key_ntasks] = int(n_tareas_p)
@@ -3349,13 +3521,13 @@ def _render_tab_presupuesto(proy_name, proy_data):
             def _make_on_rename(p_idx_1b, curr_full, k_nom):
                 def _cb():
                     nuevo_val = st.session_state.get(k_nom, "")
-                    renombrar_partida_presupuesto(proy_name, p_idx_1b, curr_full, nuevo_val, ambito="presupuesto")
+                    renombrar_partida_presupuesto(proy_name, p_idx_1b, curr_full, nuevo_val, ambito="presupuesto", ppto_id=ppto_id_arg)
                 return _cb
 
             def _make_on_cant_tasks(p_idx_1b, curr_full, k_cnt, k_base, k_c):
                 def _cb():
                     nueva_c = st.session_state.get(k_cnt, 1)
-                    ajustar_cantidad_tareas_partida(proy_name, p_idx_1b, curr_full, int(nueva_c), ambito="presupuesto")
+                    ajustar_cantidad_tareas_partida(proy_name, p_idx_1b, curr_full, int(nueva_c), ambito="presupuesto", ppto_id=ppto_id_arg)
                     if k_base in st.session_state:
                         del st.session_state[k_base]
                     st.session_state[k_c] = st.session_state.get(k_c, 0) + 1
@@ -3370,8 +3542,8 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 )
             with cp_cnt:
                 st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-                if st.button("➕ Agregar Tarea", key=f"btn_add_task_ppto_{proy_name}_{idx_p}", use_container_width=True):
-                    agregar_tarea_presupuesto(proy_name, idx_p, p_nom_completo, ambito="presupuesto")
+                if st.button("➕ Agregar Tarea", key=f"btn_add_task_ppto_{scope_k}_{idx_p}", use_container_width=True):
+                    agregar_tarea_presupuesto(proy_name, idx_p, p_nom_completo, ambito="presupuesto", ppto_id=ppto_id_arg)
                     if base_ppto_key in st.session_state:
                         del st.session_state[base_ppto_key]
                     st.session_state[c_ppto_key] = st.session_state.get(c_ppto_key, 0) + 1
@@ -3405,13 +3577,13 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 st.markdown("<div style='padding-top: 26px;'></div>", unsafe_allow_html=True)
                 c_ord, c_u, c_d, c_del = st.columns([1.2, 0.9, 0.9, 1.8])
                 with c_ord:
-                    key_ord_p = f"sel_ord_ppto_{proy_name}_{idx_p}"
+                    key_ord_p = f"sel_ord_ppto_{scope_k}_{idx_p}"
                     st.session_state[key_ord_p] = int(idx_p)
                     def _make_on_ord_p(p_curr, k_ord):
                         def _cb_ord():
                             nueva_pos = int(st.session_state.get(k_ord, p_curr))
                             if nueva_pos != p_curr:
-                                mover_partida_presupuesto(proy_name, p_curr, nueva_pos, ambito="presupuesto")
+                                mover_partida_presupuesto(proy_name, p_curr, nueva_pos, ambito="presupuesto", ppto_id=ppto_id_arg)
                         return _cb_ord
                     st.selectbox(
                         "Orden",
@@ -3423,12 +3595,12 @@ def _render_tab_presupuesto(proy_name, proy_data):
                         help="Seleccionar el número de orden de esta partida",
                     )
                 with c_u:
-                    if st.button("⬆", key=f"btn_mv_up_p_{proy_name}_{idx_p}", disabled=(idx_p == 1), help="Subir Partida completa", use_container_width=True):
-                        mover_partida_presupuesto(proy_name, idx_p, "subir", ambito="presupuesto")
+                    if st.button("⬆", key=f"btn_mv_up_p_{scope_k}_{idx_p}", disabled=(idx_p == 1), help="Subir Partida completa", use_container_width=True):
+                        mover_partida_presupuesto(proy_name, idx_p, "subir", ambito="presupuesto", ppto_id=ppto_id_arg)
                         st.rerun()
                 with c_d:
-                    if st.button("⬇", key=f"btn_mv_dn_p_{proy_name}_{idx_p}", disabled=(idx_p == n_parts_ppto), help="Bajar Partida completa", use_container_width=True):
-                        mover_partida_presupuesto(proy_name, idx_p, "bajar", ambito="presupuesto")
+                    if st.button("⬇", key=f"btn_mv_dn_p_{scope_k}_{idx_p}", disabled=(idx_p == n_parts_ppto), help="Bajar Partida completa", use_container_width=True):
+                        mover_partida_presupuesto(proy_name, idx_p, "bajar", ambito="presupuesto", ppto_id=ppto_id_arg)
                         st.rerun()
                 with c_del:
                     with st.popover("🗑️ Eliminar", use_container_width=True):
@@ -3438,11 +3610,11 @@ def _render_tab_presupuesto(proy_name, proy_data):
                             st.warning(f"¿Eliminar **Partida {idx_p}: {p_nom_limpio}** y sus {len(tareas_list_p)} tarea(s)?")
                             if st.button(
                                 "CONFIRMAR",
-                                key=f"btn_del_p_{proy_name}_{idx_p}",
+                                key=f"btn_del_p_{scope_k}_{idx_p}",
                                 type="primary",
                                 use_container_width=True,
                             ):
-                                eliminar_partida_presupuesto(proy_name, idx_p, p_nom_completo, ambito="presupuesto")
+                                eliminar_partida_presupuesto(proy_name, idx_p, p_nom_completo, ambito="presupuesto", ppto_id=ppto_id_arg)
                                 st.rerun()
 
             # Construir DataFrame editable para las tareas de esta partida (incluye Especialidad y Contratista para uso interno)
@@ -3544,7 +3716,7 @@ def _render_tab_presupuesto(proy_name, proy_data):
                         unsafe_allow_html=True,
                     )
                 with col_act_cls:
-                    if st.button("✖", key=f"btn_cls_t_{proy_name}_{idx_p}", use_container_width=True, help="Deseleccionar y cerrar ventana flotante"):
+                    if st.button("✖", key=f"btn_cls_t_{scope_k}_{idx_p}", use_container_width=True, help="Deseleccionar y cerrar ventana flotante"):
                         st.session_state[sel_saved_key] = []
                         if base_ppto_key in st.session_state:
                             del st.session_state[base_ppto_key]
@@ -3553,13 +3725,13 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 with col_act_u:
                     if st.button(
                         "⬆ Subir",
-                        key=f"btn_up_t_{proy_name}_{idx_p}",
+                        key=f"btn_up_t_{scope_k}_{idx_p}",
                         disabled=not can_move_up_t,
                         use_container_width=True,
                         help="Sube la(s) tarea(s) seleccionada(s) una posición",
                     ):
                         movido, nuevos_idx = mover_tareas_seleccionadas_presupuesto(
-                            proy_name, idx_p, p_nom_completo, selected_indices, "subir", ambito="presupuesto"
+                            proy_name, idx_p, p_nom_completo, selected_indices, "subir", ambito="presupuesto", ppto_id=ppto_id_arg
                         )
                         if movido:
                             st.session_state[sel_saved_key] = nuevos_idx
@@ -3570,13 +3742,13 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 with col_act_d:
                     if st.button(
                         "⬇ Bajar",
-                        key=f"btn_dn_t_{proy_name}_{idx_p}",
+                        key=f"btn_dn_t_{scope_k}_{idx_p}",
                         disabled=not can_move_dn_t,
                         use_container_width=True,
                         help="Baja la(s) tarea(s) seleccionada(s) una posición",
                     ):
                         movido, nuevos_idx = mover_tareas_seleccionadas_presupuesto(
-                            proy_name, idx_p, p_nom_completo, selected_indices, "bajar", ambito="presupuesto"
+                            proy_name, idx_p, p_nom_completo, selected_indices, "bajar", ambito="presupuesto", ppto_id=ppto_id_arg
                         )
                         if movido:
                             st.session_state[sel_saved_key] = nuevos_idx
@@ -3587,13 +3759,13 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 with col_act_del:
                     if st.button(
                         "🗑️ Borrar",
-                        key=f"btn_del_t_{proy_name}_{idx_p}",
+                        key=f"btn_del_t_{scope_k}_{idx_p}",
                         disabled=(n_sel_t == 0),
                         use_container_width=True,
                         help="Elimina la(s) tarea(s) seleccionada(s) y renumera las restantes",
                     ):
                         if eliminar_tareas_seleccionadas_presupuesto(
-                            proy_name, idx_p, p_nom_completo, selected_indices, ambito="presupuesto"
+                            proy_name, idx_p, p_nom_completo, selected_indices, ambito="presupuesto", ppto_id=ppto_id_arg
                         ):
                             st.session_state[sel_saved_key] = []
                             if base_ppto_key in st.session_state:
@@ -3655,6 +3827,7 @@ def _render_tab_presupuesto(proy_name, proy_data):
                     idx_p,
                     p_nom_completo,
                     "presupuesto",
+                    ppto_id_arg,
                 ),
             )
 
@@ -3768,7 +3941,7 @@ def _render_tab_presupuesto(proy_name, proy_data):
     st.markdown(tabla_cierre_html, unsafe_allow_html=True)
 
     # Módulo de Notas y Condiciones debajo del Presupuesto (Personalizadas + Predeterminados)
-    notas_ppto_activas = obtener_notas_presupuesto_proyecto(proy_name)
+    notas_ppto_activas = obtener_notas_presupuesto_proyecto(proy_name, ppto_id=ppto_id_arg)
     presets_notas_ppto = obtener_notas_predeterminadas_presupuesto()
 
     if notas_ppto_activas:
@@ -3786,26 +3959,26 @@ def _render_tab_presupuesto(proy_name, proy_data):
 
     with st.expander("📝 NOTAS DEL PRESUPUESTO — Escribir nota personalizada o usar predeterminados", expanded=True):
         c_np_left, c_np_right = st.columns([5.4, 4.6])
-        rst_np_cnt = st.session_state.get(f"rst_np_in_{proy_name}", 0)
+        rst_np_cnt = st.session_state.get(f"rst_np_in_{scope_k}", 0)
         with c_np_left:
             st.markdown("###### ✍️ Agregar Nota Personalizada")
             nueva_nota_txt = st.text_input(
                 "Escribe la nota para este presupuesto:",
                 placeholder="Ej: El metraje se ajustará al real en obra.",
-                key=f"in_nueva_nota_ppto_{proy_name}_{rst_np_cnt}",
+                key=f"in_nueva_nota_ppto_{scope_k}_{rst_np_cnt}",
             )
             b_np1, b_np2 = st.columns([1.0, 1.35])
             with b_np1:
-                if st.button("➕ Agregar al Presupuesto", key=f"btn_add_np_{proy_name}", use_container_width=True, type="primary"):
+                if st.button("➕ Agregar al Presupuesto", key=f"btn_add_np_{scope_k}", use_container_width=True, type="primary"):
                     if nueva_nota_txt and nueva_nota_txt.strip():
-                        agregar_nota_presupuesto_proyecto(proy_name, nueva_nota_txt.strip(), guardar_como_predeterminado=False)
-                        st.session_state[f"rst_np_in_{proy_name}"] = rst_np_cnt + 1
+                        agregar_nota_presupuesto_proyecto(proy_name, nueva_nota_txt.strip(), guardar_como_predeterminado=False, ppto_id=ppto_id_arg)
+                        st.session_state[f"rst_np_in_{scope_k}"] = rst_np_cnt + 1
                         st.rerun()
             with b_np2:
-                if st.button("⭐ Agregar y Guardar Predeterminado", key=f"btn_add_save_np_{proy_name}", use_container_width=True):
+                if st.button("⭐ Agregar y Guardar Predeterminado", key=f"btn_add_save_np_{scope_k}", use_container_width=True):
                     if nueva_nota_txt and nueva_nota_txt.strip():
-                        agregar_nota_presupuesto_proyecto(proy_name, nueva_nota_txt.strip(), guardar_como_predeterminado=True)
-                        st.session_state[f"rst_np_in_{proy_name}"] = rst_np_cnt + 1
+                        agregar_nota_presupuesto_proyecto(proy_name, nueva_nota_txt.strip(), guardar_como_predeterminado=True, ppto_id=ppto_id_arg)
+                        st.session_state[f"rst_np_in_{scope_k}"] = rst_np_cnt + 1
                         st.rerun()
 
             if notas_ppto_activas:
@@ -3815,8 +3988,8 @@ def _render_tab_presupuesto(proy_name, proy_data):
                     with cn_txt:
                         st.markdown(f"<div style='font-size:12.5px; color:#262320; padding:4px 0;'>• {html_lib.escape(txt_na)}</div>", unsafe_allow_html=True)
                     with cn_del:
-                        if st.button("🗑️", key=f"btn_del_np_act_{proy_name}_{i_na}", help="Quitar esta nota del presupuesto", use_container_width=True):
-                            eliminar_nota_presupuesto_proyecto(proy_name, i_na)
+                        if st.button("🗑️", key=f"btn_del_np_act_{scope_k}_{i_na}", help="Quitar esta nota del presupuesto", use_container_width=True):
+                            eliminar_nota_presupuesto_proyecto(proy_name, i_na, ppto_id=ppto_id_arg)
                             st.rerun()
 
         with c_np_right:
@@ -3831,14 +4004,14 @@ def _render_tab_presupuesto(proy_name, proy_data):
                 with cp_use:
                     if st.button(
                         "✅ En uso" if ya_esta else "➕ Usar",
-                        key=f"btn_use_preset_np_{proy_name}_{i_pr}",
+                        key=f"btn_use_preset_np_{scope_k}_{i_pr}",
                         disabled=ya_esta,
                         use_container_width=True,
                     ):
-                        agregar_nota_presupuesto_proyecto(proy_name, txt_pr, guardar_como_predeterminado=False)
+                        agregar_nota_presupuesto_proyecto(proy_name, txt_pr, guardar_como_predeterminado=False, ppto_id=ppto_id_arg)
                         st.rerun()
                 with cp_rm:
-                    if st.button("🗑️", key=f"btn_rm_preset_np_{proy_name}_{i_pr}", help="Eliminar de predeterminados", use_container_width=True):
+                    if st.button("🗑️", key=f"btn_rm_preset_np_{scope_k}_{i_pr}", help="Eliminar de predeterminados", use_container_width=True):
                         eliminar_nota_predeterminada_presupuesto(txt_pr)
                         st.rerun()
 
@@ -3851,7 +4024,7 @@ def _render_tab_presupuesto(proy_name, proy_data):
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary",
             use_container_width=True,
-            key=f"btn_exp_excel_bot_{proy_name}",
+            key=f"btn_exp_excel_bot_{scope_k}",
         )
     with col_bot_exp2:
         st.download_button(
@@ -3860,10 +4033,17 @@ def _render_tab_presupuesto(proy_name, proy_data):
             file_name=f"Presupuesto_{safe_fn_p}.pdf",
             mime="application/pdf",
             use_container_width=True,
-            key=f"btn_exp_pdf_bot_{proy_name}",
+            key=f"btn_exp_pdf_bot_{scope_k}",
         )
     with col_bot_exp3:
-        st.info("✅ **Sincronizado en tiempo real:** Las partidas, tareas, contratistas y montos están conectados con **05. PARTIDAS Y TAREAS** y **06. COBROS & FINANZAS**.")
+        if es_principal and sync_gestion_act:
+            st.info("✅ **Sincronizado en tiempo real:** Las partidas, tareas, contratistas y montos están conectados con **05. PARTIDAS Y TAREAS** y **06. COBROS & FINANZAS**.")
+        elif es_principal:
+            st.info("🔒 **Modo independiente:** Este presupuesto principal actualiza el contrato y Finanzas sin modificar tus avances en **05** ni pagos en **06**.")
+        elif esta_aprobado:
+            st.info("✅ **Presupuesto secundario aprobado:** Suma al Contrato, GG, Utilidades y Finanzas del proyecto. Independiente de **05** y **06**.")
+        else:
+            st.info("📝 **Presupuesto borrador / alternativa:** Solo cotización y exportación Excel/PDF. Activa **Aprobado** arriba para sumarlo al contrato.")
 
 
 def _render_tab_entregables(proy_name, proy_data):

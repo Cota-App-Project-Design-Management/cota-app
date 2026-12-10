@@ -3368,4 +3368,167 @@ def test_importar_presupuesto_desde_pdf():
     assert 'type=["xlsx", "xls", "csv", "pdf"]' in vp_code
 
 
+def test_multiples_presupuestos_por_proyecto_en_ventanas():
+    """
+    Valida múltiples presupuestos por proyecto separados en ventanas:
+    - Cada presupuesto mantiene sus propias partidas, tareas, parámetros y notas.
+    - Solo los presupuestos marcados como Aprobados suman al Contrato, GG y Utilidades.
+    - Los presupuestos secundarios NO modifican 05. Partidas y Tareas ni 06. Cuadro de Pagos.
+    - Exportación Excel y PDF funciona por ventana individual (ppto_id).
+    - El presupuesto principal no puede eliminarse; los secundarios sí.
+    """
+    import pandas as pd
+    import streamlit as st
+    from cota.cotizacion import (
+        agregar_nota_presupuesto_proyecto,
+        agregar_partida_presupuesto,
+        aplicar_cotizacion_a_proyecto,
+        calcular_consolidado_presupuestos_proyecto,
+        crear_presupuesto_proyecto,
+        eliminar_presupuesto_proyecto,
+        establecer_aprobado_presupuesto_proyecto,
+        exportar_presupuesto_pdf,
+        exportar_proyecto_a_formato_venti,
+        guardar_parametros_presupuesto_proyecto,
+        obtener_items_presupuesto_proyecto,
+        obtener_notas_presupuesto_proyecto,
+        obtener_presupuestos_proyecto,
+        parsear_presupuesto_flexible,
+        recalcular_totales_presupuesto_proyecto,
+        renombrar_presupuesto_proyecto,
+    )
+
+    proy = "Test_Multi_Ppto_Ventanas"
+    st.session_state["proyectos"] = pd.DataFrame([{
+        "Nombre": proy,
+        "Cliente": "Cliente Multi",
+        "Estado": "En Proceso",
+        "Presupuesto": 0.0,
+        "Honorarios_Diseno": 1500.0,
+        "Tipo_Cambio": 3.50,
+        "GG_Pct": 2.0,
+        "Utilidades_Pct": 15.0,
+        "GG_Presupuesto": 0.0,
+        "Utilidades": 0.0,
+        "Incluir_IGV": False,
+        "Presupuesto_JSON": "",
+        "Pagos_Semanales_JSON": "",
+    }])
+    st.session_state["partidas"] = pd.DataFrame([
+        {"Proyecto": proy, "Nombre_Partida": "01. Obra Principal", "Monto_Pactado": 10000.0},
+    ])
+    st.session_state["tasks"] = pd.DataFrame([
+        {
+            "Proyecto": proy, "Partida": "01. Obra Principal", "Orden": 1, "Codigo_Item": "1.01",
+            "Tarea": "1.01 Albañilería base", "Estado": "En Proceso", "Moneda": "Soles",
+            "Unidad": "glb", "Metrado": 1.0, "Valor_Unitario": 10000.0, "Presupuesto": 10000.0,
+        },
+    ])
+    st.session_state["p_info"] = pd.DataFrame(columns=["Proyecto", "Partida", "Notas"])
+
+    # 1. Inicialmente existe 1 presupuesto Principal aprobado
+    pptos = obtener_presupuestos_proyecto(proy)
+    assert len(pptos) == 1
+    assert pptos[0]["es_principal"] is True
+    assert pptos[0]["aprobado"] is True
+
+    tot_p1 = recalcular_totales_presupuesto_proyecto(proy, sincronizar_pactado=False)
+    assert tot_p1["subtotal_casco"] == 10000.0
+    p1_total = tot_p1["presupuesto_total"]
+    p1_gg = tot_p1["gg_monto"]
+    p1_util = tot_p1["utilidades_monto"]
+
+    # 2. Crear presupuesto secundario en borrador (aprobado=False)
+    p2 = crear_presupuesto_proyecto(proy, nombre="Adicional Terraza", aprobado=False)
+    p2_id = p2["id"]
+    assert p2["es_principal"] is False
+    assert p2["aprobado"] is False
+
+    # Cargar partidas al presupuesto secundario sin tocar Principal ni 05/06
+    txt_sec = (
+        "Item\tDescripcion\tUnidad\tMetrado\tV. Unitario\tValor Parcial\n"
+        "1\tTECHO SOL Y SOMBRA\t\t\t\t\n"
+        "1.01\tEstructura metálica y madera\tglb\t1\t5000\t5000\n"
+    )
+    parsed_sec = parsear_presupuesto_flexible(txt_sec, tc_default=3.50)
+    aplicar_cotizacion_a_proyecto(
+        proy_name=proy,
+        parsed_data=parsed_sec,
+        modo="reemplazar",
+        actualizar_ficha=True,
+        solo_presupuesto=False,  # Incluso si se pasa False, el secundario fuerza solo_presupuesto=True
+        ppto_id=p2_id,
+    )
+    guardar_parametros_presupuesto_proyecto(
+        proy_name=proy, tc=3.50, gg_pct=2.0, utilidades_pct=15.0, incluir_igv=False, ppto_id=p2_id
+    )
+    agregar_nota_presupuesto_proyecto(proy, "Nota exclusiva de Adicional Terraza", ppto_id=p2_id)
+
+    # Verificar aislamiento: 05. Partidas y Tareas intacto, Principal intacto
+    assert len(st.session_state["tasks"]) == 1
+    assert st.session_state["tasks"].iloc[0]["Tarea"] == "1.01 Albañilería base"
+    assert st.session_state["tasks"].iloc[0]["Estado"] == "En Proceso"
+    items_p1 = obtener_items_presupuesto_proyecto(proy)
+    items_p2 = obtener_items_presupuesto_proyecto(proy, ppto_id=p2_id)
+    assert len(items_p1) == 1 and "Obra Principal" in items_p1[0]["nombre"]
+    assert len(items_p2) == 1 and "TECHO SOL Y SOMBRA" in items_p2[0]["nombre"]
+    assert obtener_notas_presupuesto_proyecto(proy) == []
+    assert obtener_notas_presupuesto_proyecto(proy, ppto_id=p2_id) == ["Nota exclusiva de Adicional Terraza"]
+
+    # 3. Al estar p2 en Borrador, NO suma al contrato ni a GG/Utilidades
+    tot_p2 = recalcular_totales_presupuesto_proyecto(proy, ppto_id=p2_id)
+    assert tot_p2["subtotal_casco"] == 5000.0
+    p2_total = tot_p2["presupuesto_total"]
+    p2_gg = tot_p2["gg_monto"]
+    p2_util = tot_p2["utilidades_monto"]
+
+    row_proy = st.session_state["proyectos"].iloc[0]
+    assert round(float(row_proy["Presupuesto"]), 2) == round(p1_total, 2)
+    assert round(float(row_proy["GG_Presupuesto"]), 2) == round(p1_gg, 2)
+    assert round(float(row_proy["Utilidades"]), 2) == round(p1_util, 2)
+
+    # 4. Aprobar p2 -> ahora suma al contrato, GG y Utilidades
+    cons_both = establecer_aprobado_presupuesto_proyecto(proy, p2_id, True)
+    assert cons_both["aprobados_count"] == 2
+    row_proy = st.session_state["proyectos"].iloc[0]
+    assert round(float(row_proy["Presupuesto"]), 2) == round(p1_total + p2_total, 2)
+    assert round(float(row_proy["GG_Presupuesto"]), 2) == round(p1_gg + p2_gg, 2)
+    assert round(float(row_proy["Utilidades"]), 2) == round(p1_util + p2_util, 2)
+
+    # 5. Renombrar y exportar Excel/PDF del presupuesto secundario
+    assert renombrar_presupuesto_proyecto(proy, p2_id, "Adicional Pérgola") is True
+    agregar_partida_presupuesto(proy, n_tareas_default=1, ambito="presupuesto", ppto_id=p2_id)
+    assert len(obtener_items_presupuesto_proyecto(proy, ppto_id=p2_id)) == 2
+    assert len(obtener_items_presupuesto_proyecto(proy)) == 1  # Principal no se alteró
+
+    xlsx_p2 = exportar_proyecto_a_formato_venti(proy, ppto_id=p2_id)
+    pdf_p2 = exportar_presupuesto_pdf(proy, ppto_id=p2_id)
+    assert len(xlsx_p2) > 1000
+    assert pdf_p2[:4] == b"%PDF"
+
+    # 6. Duplicar presupuesto secundario
+    p3 = crear_presupuesto_proyecto(proy, nombre="Alternativa B", duplicar_desde_id=p2_id, aprobado=False)
+    assert len(obtener_presupuestos_proyecto(proy)) == 3
+    assert len(obtener_items_presupuesto_proyecto(proy, ppto_id=p3["id"])) == 2
+
+    # 7. No se puede eliminar el Principal; los secundarios sí se eliminan y recalculan consolidado
+    assert eliminar_presupuesto_proyecto(proy, pptos[0]["id"]) is False
+    assert eliminar_presupuesto_proyecto(proy, p2_id) is True
+    cons_after = calcular_consolidado_presupuestos_proyecto(proy)
+    assert cons_after["total_presupuestos"] == 2
+    assert cons_after["aprobados_count"] == 1
+    row_proy = st.session_state["proyectos"].iloc[0]
+    assert round(float(row_proy["Presupuesto"]), 2) == round(p1_total, 2)
+
+    # 8. Cableado en UI (views_project.py)
+    with open("D:/cota-app/cota/ui/views_project.py", "r", encoding="utf-8") as f_vp:
+        vp_code = f_vp.read()
+    assert "def _render_ventana_presupuesto(" in vp_code
+    assert "st.tabs(tab_labels)" in vp_code
+    assert "crear_presupuesto_proyecto" in vp_code
+    assert "establecer_aprobado_presupuesto_proyecto" in vp_code
+    assert "renombrar_presupuesto_proyecto" in vp_code
+    assert "eliminar_presupuesto_proyecto" in vp_code
+
+
 
