@@ -1025,8 +1025,9 @@ def calcular_datos_finanzas_estudio(
         egresos_p = round(pag_p + caja_p + ffe_p, 2)
 
         ges_pag_p = round(float(por_proy_rec.get(p_name, {}).get("gestion_pagado", 0.0)), 2)
+        gg_pag_p = round(float(por_proy_rec.get(p_name, {}).get("gg_pagado", 0.0)), 2)
         util_rec_p = round(ges_pag_p + ing_util_map.get(p_name, 0.0), 2)
-        gg_cob_p = round(ing_gg_map.get(p_name, 0.0), 2)
+        gg_cob_p = round(gg_pag_p + ing_gg_map.get(p_name, 0.0), 2)
         util_mas_gg_p = round(util_rec_p + gg_cob_p, 2)
         u_ej_tabla_p = round(util_mas_gg_p + ing_otros_map.get(p_name, 0.0), 2)
 
@@ -1355,7 +1356,7 @@ def _render_tab_finanzas_estudio(fecha_hoy):
             {"title": "Presupuesto Caja Chica", "value": format_currency(kg_all["tot_caja_ppto"]), "subtitle": "Fondo total asignado a proyectos"},
             {"title": "Caja Chica Ejecutada", "value": format_currency(kg_all["tot_caja_gastada"]), "subtitle": f"{kg_all['pct_caja']:.1f}% del presupuesto ejecutado", "border_color": "#C85A32", "text_color": "#C85A32"},
             {"title": "Saldo Disponible Caja", "value": format_currency(kg_all["saldo_caja"]), "subtitle": "Presupuesto restante por ejecutar", "border_color": "#4A7C59" if kg_all["saldo_caja"] >= 0 else "#C93B2B", "text_color": "#4A7C59" if kg_all["saldo_caja"] >= 0 else "#C93B2B"},
-            {"title": "Gastos Generales Cobrados", "value": format_currency(kg_all["gg_cobrados"]), "subtitle": "Ingresos aplicados a caja / GG", "border_color": "#4A7C59", "text_color": "#4A7C59"},
+            {"title": "Gastos Generales Cobrados", "value": format_currency(kg_all["gg_cobrados"]), "subtitle": "Caja Venti · Pagos GG e ingresos", "border_color": "#4A7C59", "text_color": "#4A7C59"},
         ])
 
         if not df_gg.empty:
@@ -1451,7 +1452,7 @@ def _render_tab_finanzas_estudio(fecha_hoy):
         render_metric_card(
             "4. Utilidades Recibidas + GG Cobrados",
             format_currency(kg["tot_util_ejec_mas_gg"]),
-            f"Util. Recibidas: {format_currency(kg['util_ejecutadas'])} · GG: {format_currency(kg['gg_cobrados'])}",
+            f"Caja Venti · Util.: {format_currency(kg['util_ejecutadas'])} · GG: {format_currency(kg['gg_cobrados'])}",
             border_color="#4A7C59",
             text_color="#4A7C59",
         )

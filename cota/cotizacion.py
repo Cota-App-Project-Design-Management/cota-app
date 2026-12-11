@@ -5496,6 +5496,7 @@ def aplicar_cotizacion_a_proyecto(
 # ==========================================
 
 TIPOS_PAGO_CUADRO = ["Adelanto", "Valorización", "Liquidación"]
+BENEFICIARIO_CAJA_VENTI = "Venti"
 
 
 def _normalizar_tipo_pago_cuadro(tipo_raw: str, col_name: str = "") -> str:
@@ -5610,10 +5611,7 @@ def obtener_contratistas_disponibles_proyecto(proy_name: str, data_cuadro: dict 
         candidatos.extend(df_pi[df_pi["Proyecto"] == proy_name]["Contratista"].dropna().astype(str).tolist())
 
     if isinstance(data_cuadro, dict):
-        for f_d in list(data_cuadro.get("filas_contratistas", [])) + [
-            data_cuadro.get("fila_gestion", {}),
-            data_cuadro.get("fila_gg", {}),
-        ]:
+        for f_d in list(data_cuadro.get("filas_contratistas", [])):
             if not isinstance(f_d, dict):
                 continue
             c_not = _extraer_contratista_de_notas(f_d.get("Notas", ""))
@@ -5684,6 +5682,7 @@ def obtener_pagos_semana(data_cuadro: dict, col_semana: str | None = None) -> li
         for c_k in target_cols:
             lst = _normalizar_detalle_pagos_celda(pd_map.get(c_k, []), c_k)
             for p in lst:
+                contra_p = BENEFICIARIO_CAJA_VENTI if r_type in ("gestion", "gg") else p["contratista"]
                 pagos_out.append({
                     "row_type": r_type,
                     "row_idx": r_idx,
@@ -5694,7 +5693,7 @@ def obtener_pagos_semana(data_cuadro: dict, col_semana: str | None = None) -> li
                     "moneda": mon_canon,
                     "pref": pref,
                     "id": p["id"],
-                    "contratista": p["contratista"],
+                    "contratista": contra_p,
                     "tipo": p["tipo"],
                     "fecha": p["fecha"],
                     "fecha_fmt": _formatear_fecha_ddmmyyyy(p["fecha"]),
@@ -5794,6 +5793,7 @@ def registrar_pago_en_fila_dict(
     preserve_legacy: bool = True,
     replace_all: bool = False,
     payment_id: str = "",
+    default_legacy_contratista: str = "",
 ) -> dict | None:
     """Agrega un pago detallado en una celda de fila del cuadro y actualiza la suma de esa celda."""
     monto_v = round(max(0.0, safe_float(monto, 0.0)), 2)
@@ -5813,7 +5813,7 @@ def registrar_pago_en_fila_dict(
     if not replace_all and not cur_list and prev_val > 0 and preserve_legacy:
         cur_list.append({
             "id": f"pg_{uuid.uuid4().hex[:8]}",
-            "contratista": _extraer_contratista_de_notas(target.get("Notas", "")) or "Registro previo",
+            "contratista": safe_str(default_legacy_contratista).strip() or _extraer_contratista_de_notas(target.get("Notas", "")) or "Registro previo",
             "tipo": _normalizar_tipo_pago_cuadro("", col_w),
             "fecha": _normalizar_fecha_pago_iso(""),
             "monto": prev_val,
@@ -6381,11 +6381,33 @@ def obtener_utilidades_gestion_pagadas_proyecto(proy_name: str) -> float:
     return round(pagado_val * (tc if es_usd else 1.0), 2)
 
 
+def obtener_gg_pagados_proyecto(proy_name: str) -> float:
+    """
+    Retorna el monto total PAGADO en Soles de la fila 'Gastos Generales'
+    en el Cuadro de Pagos Semanales del proyecto `proy_name`
+    (excluye columnas marcadas como 'Por Pagar').
+    """
+    if not proy_name:
+        return 0.0
+    data_cuadro = obtener_cuadro_pagos_semanales_proyecto(proy_name)
+    res = calcular_resumen_cuadro_pagos_semanales(data_cuadro)
+    f_gg = res.get("fila_gg", {})
+    pagado_val = safe_float(f_gg.get("PAGADO", 0.0), 0.0)
+    if pagado_val <= 0:
+        return 0.0
+    tc = safe_float(res.get("tc", 3.60), 3.60)
+    if tc <= 0:
+        tc = 3.60
+    mon = safe_str(f_gg.get("Moneda", "Soles")).lower()
+    es_usd = any(tok in mon for tok in ("dolar", "dólar", "usd", "$"))
+    return round(pagado_val * (tc if es_usd else 1.0), 2)
+
+
 def obtener_utilidades_recibidas_estudio(nombres_proyectos: list[str] | None = None) -> dict:
     """
-    Calcula las utilidades totales recibidas del estudio y su desglose por proyecto,
-    sumando directamente los pagos registrados en la fila 'Gestión y supervisión de obras'
-    del Cuadro de Pagos Semanales más los ingresos registrados en `ingresos_socios`.
+    Calcula las utilidades y gastos generales recibidos en la caja de Venti y su desglose por proyecto,
+    sumando directamente los pagos registrados en las filas 'Gestión y supervisión de obras' y
+    'Gastos Generales' del Cuadro de Pagos Semanales más los ingresos registrados en `ingresos_socios`.
     """
     if nombres_proyectos is None:
         df_p = st.session_state.get("proyectos", pd.DataFrame())
@@ -6397,15 +6419,20 @@ def obtener_utilidades_recibidas_estudio(nombres_proyectos: list[str] | None = N
 
     por_proyecto: dict[str, dict[str, float]] = {}
     tot_gestion_pagado = 0.0
+    tot_gg_pagado = 0.0
     for p_nom in nombres_proyectos:
         g_pag = obtener_utilidades_gestion_pagadas_proyecto(p_nom)
+        gg_pag = obtener_gg_pagados_proyecto(p_nom)
         por_proyecto[p_nom] = {
             "gestion_pagado": g_pag,
+            "gg_pagado": gg_pag,
             "ingresos_util": 0.0,
             "ingresos_gg": 0.0,
             "total_recibidas": g_pag,
+            "total_gg_cobrados": gg_pag,
         }
         tot_gestion_pagado = round(tot_gestion_pagado + g_pag, 2)
+        tot_gg_pagado = round(tot_gg_pagado + gg_pag, 2)
 
     tot_ing_util = 0.0
     tot_ing_gg = 0.0
@@ -6431,14 +6458,20 @@ def obtener_utilidades_recibidas_estudio(nombres_proyectos: list[str] | None = N
                     por_proyecto[p_nom]["total_recibidas"] = round(
                         por_proyecto[p_nom]["gestion_pagado"] + u_p + otros_p, 2
                     )
+                    por_proyecto[p_nom]["total_gg_cobrados"] = round(
+                        por_proyecto[p_nom]["gg_pagado"] + gg_p, 2
+                    )
 
     total_util_recibidas = round(tot_gestion_pagado + tot_ing_util, 2)
+    total_gg_cobrados = round(tot_gg_pagado + tot_ing_gg, 2)
     return {
         "total_utilidades_recibidas": total_util_recibidas,
         "gestion_pagado_total": tot_gestion_pagado,
+        "gg_pagado_total": tot_gg_pagado,
         "ingresos_util_total": tot_ing_util,
-        "gg_cobrados_total": tot_ing_gg,
-        "total_recibidas_mas_gg": round(total_util_recibidas + tot_ing_gg, 2),
+        "ingresos_gg_total": tot_ing_gg,
+        "gg_cobrados_total": total_gg_cobrados,
+        "total_recibidas_mas_gg": round(total_util_recibidas + total_gg_cobrados, 2),
         "por_proyecto": por_proyecto,
     }
 
@@ -7042,10 +7075,15 @@ def aplicar_edicion_inline_cuadro_pagos(proy_name: str, payload_raw) -> bool:
             data_cuadro["semana_activa"] = col_w
             st.session_state[f"sel_sem_resumen_{proy_name}"] = col_w
 
-    def _build_pago_entry(src: dict, col_w: str, existing_id: str = "") -> dict:
+    def _build_pago_entry(src: dict, col_w: str, existing_id: str = "", r_type: str = "contratista") -> dict:
+        contra_val = (
+            BENEFICIARIO_CAJA_VENTI
+            if r_type in ("gestion", "gg")
+            else safe_str(src.get("contratista", src.get("Contratista", ""))).strip()
+        )
         return {
             "id": existing_id or safe_str(src.get("id", "")).strip() or f"pg_{uuid.uuid4().hex[:8]}",
-            "contratista": safe_str(src.get("contratista", src.get("Contratista", ""))).strip(),
+            "contratista": contra_val,
             "tipo": _normalizar_tipo_pago_cuadro(src.get("tipo", src.get("Tipo", "")), col_w),
             "fecha": _normalizar_fecha_pago_iso(src.get("fecha", src.get("Fecha", ""))),
             "monto": round(max(0.0, safe_float(src.get("monto", src.get("Monto", 0.0)), 0.0)), 2),
@@ -7057,13 +7095,14 @@ def aplicar_edicion_inline_cuadro_pagos(proy_name: str, payload_raw) -> bool:
         r_idx = int(payload.get("row_idx", 0) or 0)
         col_w = _normalizar_col_pago_name(payload.get("field") or payload.get("col") or "", cols_pago)
         target = _resolver_fila_target_cuadro(filas_c, fila_ges, fila_gg, r_type, r_idx)
-        pago_new = _build_pago_entry(payload, col_w)
+        pago_new = _build_pago_entry(payload, col_w, r_type=r_type)
+        legacy_con_def = BENEFICIARIO_CAJA_VENTI if r_type in ("gestion", "gg") else ""
         if target is not None and col_w in cols_pago and pago_new["monto"] > 0:
             cell_payments_raw = payload.get("cell_payments")
             if isinstance(cell_payments_raw, list) and action == "add_payment":
                 for cp_item in cell_payments_raw:
                     if isinstance(cp_item, dict):
-                        cp_norm = _build_pago_entry(cp_item, col_w)
+                        cp_norm = _build_pago_entry(cp_item, col_w, r_type=r_type)
                         if cp_norm["monto"] > 0 and cp_norm["id"] != pago_new["id"]:
                             registrar_pago_en_fila_dict(
                                 target=target,
@@ -7076,6 +7115,7 @@ def aplicar_edicion_inline_cuadro_pagos(proy_name: str, payload_raw) -> bool:
                                 preserve_legacy=bool(payload.get("preserve_legacy", True)),
                                 replace_all=False,
                                 payment_id=cp_norm["id"],
+                                default_legacy_contratista=legacy_con_def,
                             )
             registrar_pago_en_fila_dict(
                 target=target,
@@ -7088,6 +7128,7 @@ def aplicar_edicion_inline_cuadro_pagos(proy_name: str, payload_raw) -> bool:
                 preserve_legacy=bool(payload.get("preserve_legacy", True)),
                 replace_all=(action == "replace_legacy_with_payment"),
                 payment_id=pago_new["id"],
+                default_legacy_contratista=legacy_con_def,
             )
             _sync_semana_activa(col_w)
     elif action == "edit_payment":
@@ -7102,7 +7143,7 @@ def aplicar_edicion_inline_cuadro_pagos(proy_name: str, payload_raw) -> bool:
             upd_list = []
             for p in cur_list:
                 if p.get("id") == pid:
-                    upd = _build_pago_entry(payload, col_w, existing_id=pid)
+                    upd = _build_pago_entry(payload, col_w, existing_id=pid, r_type=r_type)
                     if upd["monto"] > 0:
                         upd_list.append(upd)
                 else:

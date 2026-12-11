@@ -2343,11 +2343,13 @@ def test_pagos_gestion_supervision_a_utilidades_estudio():
 
     estudio_info = obtener_utilidades_recibidas_estudio([p1, p2])
     assert estudio_info["gestion_pagado_total"] == 4825.0
+    assert estudio_info["gg_pagado_total"] == 1000.0
     assert estudio_info["ingresos_util_total"] == 500.0
     assert estudio_info["total_utilidades_recibidas"] == 5325.0
-    assert estudio_info["gg_cobrados_total"] == 200.0
-    assert estudio_info["total_recibidas_mas_gg"] == 5525.0
+    assert estudio_info["gg_cobrados_total"] == 1200.0
+    assert estudio_info["total_recibidas_mas_gg"] == 6525.0
     assert estudio_info["por_proyecto"][p1]["gestion_pagado"] == 3075.0
+    assert estudio_info["por_proyecto"][p1]["gg_pagado"] == 1000.0
     assert estudio_info["por_proyecto"][p2]["gestion_pagado"] == 1750.0
 
     # Al desmarcar SEMANA 2 como 'Por Pagar' (pasa a Pagado), suma automáticamente al estudio
@@ -3530,5 +3532,130 @@ def test_multiples_presupuestos_por_proyecto_en_ventanas():
     assert "renombrar_presupuesto_proyecto" in vp_code
     assert "eliminar_presupuesto_proyecto" in vp_code
 
+def test_pagos_gestion_y_gg_directo_caja_venti():
+    import datetime
+    import json
+    import streamlit as st
+    from cota.cotizacion import (
+        BENEFICIARIO_CAJA_VENTI,
+        aplicar_edicion_inline_cuadro_pagos,
+        guardar_cuadro_pagos_semanales_proyecto,
+        obtener_contratistas_disponibles_proyecto,
+        obtener_cuadro_pagos_semanales_proyecto,
+        obtener_gg_pagados_proyecto,
+        obtener_pagos_semana,
+        obtener_utilidades_gestion_pagadas_proyecto,
+        obtener_utilidades_recibidas_estudio,
+        resumen_contratistas_semana,
+    )
+    from cota.ui.cuadro_pagos import build_cell_payments_badge_and_tooltip, build_pagos_floating_ui_js
+    from cota.ui.views_main import calcular_datos_finanzas_estudio
 
+    proy = "Proyecto Caja Venti"
+    st.session_state["proyectos"] = pd.DataFrame([{
+        "Nombre": proy,
+        "Estado": "🔵 En Proceso",
+        "Cliente": "Cliente Venti",
+        "Inicio": "2026-05-01",
+        "Fin": "2026-09-01",
+        "Presupuesto": 100000.0,
+        "Utilidades": 15000.0,
+        "GG_Presupuesto": 5000.0,
+        "Honorarios_Diseno": 0.0,
+        "TC_Presupuesto": 3.50,
+        "Archivado": False,
+        "Pagos_Semanales_JSON": "",
+    }])
+    st.session_state["maestro"] = pd.DataFrame([
+        {"ID_Contratista": "Cesar Apolinario", "Especialidad": "Obras Civiles", "Ubicación_Base": "Lima", "Notas": ""},
+    ])
+    st.session_state["partidas"] = pd.DataFrame()
+    st.session_state["p_info"] = pd.DataFrame()
+    st.session_state["tasks"] = pd.DataFrame()
+    st.session_state["ingresos_socios"] = pd.DataFrame(columns=["Proyecto", "Categoria", "Monto", "Fecha"])
+
+    d = obtener_cuadro_pagos_semanales_proyecto(proy)
+    d["cols_por_pagar"] = ["SEMANA 2"]
+    guardar_cuadro_pagos_semanales_proyecto(proy, d)
+
+    # Incluso si llegara otro nombre en el payload, gestion y gg van directo a Venti
+    assert aplicar_edicion_inline_cuadro_pagos(proy, json.dumps({
+        "action": "add_payment",
+        "row_type": "gestion",
+        "row_idx": 0,
+        "field": "SEMANA 1",
+        "contratista": "Cesar Apolinario",
+        "tipo": "Valorización",
+        "fecha": "2026-05-10",
+        "monto": 2500.0,
+    })) is True
+    assert aplicar_edicion_inline_cuadro_pagos(proy, json.dumps({
+        "action": "add_payment",
+        "row_type": "gg",
+        "row_idx": 0,
+        "field": "SEMANA 1",
+        "contratista": "",
+        "tipo": "Valorización",
+        "fecha": "2026-05-10",
+        "monto": 750.0,
+    })) is True
+    # Pago en SEMANA 2 marcada Por Pagar no debe sumar todavía
+    assert aplicar_edicion_inline_cuadro_pagos(proy, json.dumps({
+        "action": "add_payment",
+        "row_type": "gg",
+        "row_idx": 0,
+        "field": "SEMANA 2",
+        "contratista": "",
+        "tipo": "Valorización",
+        "fecha": "2026-05-17",
+        "monto": 400.0,
+    })) is True
+
+    d_cur = obtener_cuadro_pagos_semanales_proyecto(proy)
+    pagos_s1 = obtener_pagos_semana(d_cur, "SEMANA 1")
+    assert len(pagos_s1) == 2
+    assert all(p["contratista"] == BENEFICIARIO_CAJA_VENTI == "Venti" for p in pagos_s1)
+
+    res_s1 = resumen_contratistas_semana(d_cur, "SEMANA 1")
+    assert [(r["contratista"], r["monto"]) for r in res_s1] == [("Venti", 3250.0)]
+
+    # Venti no debe contaminar la lista de contratistas de obra
+    conts = obtener_contratistas_disponibles_proyecto(proy, d_cur)
+    assert "Cesar Apolinario" in conts
+    assert "Venti" not in conts
+
+    # Utilidades y GG pagados en el cuadro van directo a Finanzas (Caja Venti)
+    assert obtener_utilidades_gestion_pagadas_proyecto(proy) == 2500.0
+    assert obtener_gg_pagados_proyecto(proy) == 750.0
+    info_est = obtener_utilidades_recibidas_estudio([proy])
+    assert info_est["total_utilidades_recibidas"] == 2500.0
+    assert info_est["gg_cobrados_total"] == 750.0
+    assert info_est["total_recibidas_mas_gg"] == 3250.0
+
+    fin = calcular_datos_finanzas_estudio(
+        st.session_state["proyectos"],
+        pd.DataFrame(),
+        pd.DataFrame(),
+        pd.DataFrame(),
+        pd.DataFrame(),
+        st.session_state["ingresos_socios"],
+        info_est,
+        anios_filtro=None,
+        fecha_ref=datetime.date(2026, 6, 1),
+    )
+    kg = fin["kpis_globales"]
+    assert kg["util_ejecutadas"] == 2500.0
+    assert kg["gg_cobrados"] == 750.0
+    assert kg["tot_util_ejec_mas_gg"] == 3250.0
+
+    # Tooltip y modal JS reconocen Caja Destino Venti
+    _, _, tip_ges, pagos_cel_ges, def_con_ges = build_cell_payments_badge_and_tooltip(
+        d_cur["fila_gestion"], "SEMANA 1", "S/ ", 2500.0, row_type="gestion"
+    )
+    assert def_con_ges == "Venti"
+    assert "Venti" in tip_ges
+    assert pagos_cel_ges[0]["contratista"] == "Venti"
+    js_ui = build_pagos_floating_ui_js()
+    assert "Caja Destino:" in js_ui
+    assert "studioBeneficiary" in js_ui
 

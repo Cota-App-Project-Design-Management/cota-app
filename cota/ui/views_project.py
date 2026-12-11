@@ -73,6 +73,8 @@ try:
         or not hasattr(cota.cotizacion, "resumen_contratistas_semana")
         or not hasattr(cota.cotizacion, "registrar_pago_en_fila_dict")
         or not hasattr(cota.cotizacion, "obtener_utilidades_gestion_pagadas_proyecto")
+        or not hasattr(cota.cotizacion, "obtener_gg_pagados_proyecto")
+        or not hasattr(cota.cotizacion, "BENEFICIARIO_CAJA_VENTI")
         or not hasattr(cota.cotizacion, "agregar_tarea_presupuesto")
         or not hasattr(cota.cotizacion, "obtener_notas_presupuesto_proyecto")
         or not hasattr(cota.cotizacion, "obtener_planificacion_presupuesto_proyecto")
@@ -148,9 +150,11 @@ from cota.cotizacion import (
     rehacer_presupuesto,
     renombrar_partida_presupuesto,
     renombrar_presupuesto_proyecto,
+    BENEFICIARIO_CAJA_VENTI,
     TIPOS_PAGO_CUADRO,
     _extraer_contratista_de_notas,
     obtener_contratistas_disponibles_proyecto,
+    obtener_gg_pagados_proyecto,
     obtener_pagos_semana,
     obtener_utilidades_gestion_pagadas_proyecto,
     registrar_pago_en_fila_dict,
@@ -335,11 +339,13 @@ def _render_tab_resumen(proy_name, proy_data):
         render_metric_card("Pagos Contratistas", format_currency(total_pagado_maestros), "Ejecución de obra")
     with c4:
         util_ges_recibida = obtener_utilidades_gestion_pagadas_proyecto(proy_name)
-        sub_util_res = f"Recibido: {format_currency(util_ges_recibida)} · Hon.: {format_currency(hon_diseno)}" if util_ges_recibida > 0 else f"Honorarios: {format_currency(hon_diseno)}"
+        sub_util_res = f"Caja Venti: {format_currency(util_ges_recibida)} · Hon.: {format_currency(hon_diseno)}" if util_ges_recibida > 0 else f"Honorarios: {format_currency(hon_diseno)}"
         render_metric_card("Utilidades / Superv.", format_currency(util_proy), sub_util_res, border_color="#4A7C59", text_color="#4A7C59")
     with c5:
+        gg_venti_recibido = obtener_gg_pagados_proyecto(proy_name)
         col_caja = "#4A7C59" if caja_restante >= 0 else "#C93B2B"
-        render_metric_card("Caja Chica Saldo", format_currency(caja_restante), f"Gastado: {format_currency(caja_gastada)}", border_color=col_caja, text_color=col_caja)
+        sub_caja_res = f"GG Venti: {format_currency(gg_venti_recibido)} · Gastado: {format_currency(caja_gastada)}" if gg_venti_recibido > 0 else f"Gastado: {format_currency(caja_gastada)}"
+        render_metric_card("Caja Chica Saldo", format_currency(caja_restante), sub_caja_res, border_color=col_caja, text_color=col_caja)
     with c6:
         render_metric_card("Avance de Tareas", f"{pct_tareas:.0f}%", f"{info_t['completadas']} de {info_t['total']} tareas completadas", border_color="#C85A32", text_color="#C85A32")
 
@@ -4791,6 +4797,7 @@ def _render_pagos_tooltip_controller(proy_name: str, safe_proy_id: str, data_cua
         "colLabels": col_labels,
         "colExportLabels": col_export_labels,
         "contractors": contratistas_disp,
+        "studioBeneficiary": BENEFICIARIO_CAJA_VENTI,
         "paymentTypes": list(TIPOS_PAGO_CUADRO),
         "payments": pagos_todos,
         "todayIso": datetime.date.today().strftime("%Y-%m-%d"),
@@ -5732,10 +5739,14 @@ def _render_cuadro_pagos_semanales(proy_name: str, proy_data: dict):
         )
     with k2:
         pct_pag = (tot_soles["PAGADO"] / tot_soles["TOTAL"] * 100.0) if tot_soles["TOTAL"] > 0 else 0.0
+        ges_pag_k = obtener_utilidades_gestion_pagadas_proyecto(proy_name)
+        gg_pag_k = obtener_gg_pagados_proyecto(proy_name)
+        venti_tot_k = round(ges_pag_k + gg_pag_k, 2)
+        sub_venti_k = f" · Caja Venti: {format_currency(venti_tot_k)}" if venti_tot_k > 0 else ""
         render_metric_card(
             "Total Pagado",
             format_currency(tot_soles["PAGADO"]),
-            f"USD $ {tot_usd['PAGADO']:,.2f} ({pct_pag:.1f}% desembolsado)" + (f" · Gestión rec.: {format_currency(safe_float(res_calc.get('fila_gestion', {}).get('PAGADO', 0.0), 0.0))}" if safe_float(res_calc.get("fila_gestion", {}).get("PAGADO", 0.0), 0.0) > 0 else ""),
+            f"USD $ {tot_usd['PAGADO']:,.2f} ({pct_pag:.1f}% desembolsado){sub_venti_k}",
             border_color="#4A7C59",
             text_color="#4A7C59",
         )
@@ -5817,18 +5828,29 @@ def _render_cuadro_pagos_semanales(proy_name: str, proy_data: dict):
                 format_func=etiqueta_corta_columna_pago,
                 key=f"sel_col_qp_{proy_name}",
             )
-            def_con_qp = _extraer_contratista_de_notas(obj_qp.get("Notas", ""))
-            contratistas_qp_list = obtener_contratistas_disponibles_proyecto(proy_name, data_cuadro)
-            opts_con_qp = list(dict.fromkeys(([def_con_qp] if def_con_qp else []) + contratistas_qp_list + ["+ Escribir otro contratista..."]))
-            con_qp_sel = st.selectbox(
-                "Contratista:",
-                options=opts_con_qp,
-                key=f"sel_con_qp_{proy_name}_{fila_qp_lbl}",
-            )
-            if con_qp_sel == "+ Escribir otro contratista...":
-                con_qp_final = st.text_input("Nombre del Contratista:", key=f"txt_con_qp_{proy_name}").strip()
+            if tipo_qp in ("gestion", "gg"):
+                con_qp_final = BENEFICIARIO_CAJA_VENTI
+                lbl_caja_venti = "Utilidades (Gestión y Supervisión)" if tipo_qp == "gestion" else "Gastos Generales"
+                st.markdown(
+                    f"<div style='background:#F0F7F2; border:1px solid #4A7C59; border-radius:8px; padding:8px 11px; margin:4px 0 8px 0;'>"
+                    f"<div style='font-size:11px; color:#4A7C59; font-weight:700; text-transform:uppercase;'>Caja Destino (Automático)</div>"
+                    f"<div style='font-size:13px; color:#262320; font-weight:800; margin-top:2px;'>🏦 {html_lib.escape(BENEFICIARIO_CAJA_VENTI)} — {html_lib.escape(lbl_caja_venti)}</div>"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
             else:
-                con_qp_final = safe_str(con_qp_sel).strip()
+                def_con_qp = _extraer_contratista_de_notas(obj_qp.get("Notas", ""))
+                contratistas_qp_list = obtener_contratistas_disponibles_proyecto(proy_name, data_cuadro)
+                opts_con_qp = list(dict.fromkeys(([def_con_qp] if def_con_qp else []) + contratistas_qp_list + ["+ Escribir otro contratista..."]))
+                con_qp_sel = st.selectbox(
+                    "Contratista:",
+                    options=opts_con_qp,
+                    key=f"sel_con_qp_{proy_name}_{fila_qp_lbl}",
+                )
+                if con_qp_sel == "+ Escribir otro contratista...":
+                    con_qp_final = st.text_input("Nombre del Contratista:", key=f"txt_con_qp_{proy_name}").strip()
+                else:
+                    con_qp_final = safe_str(con_qp_sel).strip()
             c_tp_f1, c_tp_f2 = st.columns(2)
             with c_tp_f1:
                 tipo_qp_pago = st.selectbox(
@@ -5872,7 +5894,10 @@ def _render_cuadro_pagos_semanales(proy_name: str, proy_data: dict):
                         d_cur_qp["filas_contratistas"] = fc_list
                 elif tipo_qp == "gestion":
                     fg_d = dict(d_cur_qp.get("fila_gestion", {}))
-                    registrar_pago_en_fila_dict(fg_d, col_qp_sel, con_qp_final, tipo_qp_pago, fecha_qp_sel, nuevo_monto_qp, nota=nueva_nota_qp)
+                    registrar_pago_en_fila_dict(
+                        fg_d, col_qp_sel, BENEFICIARIO_CAJA_VENTI, tipo_qp_pago, fecha_qp_sel, nuevo_monto_qp,
+                        nota=nueva_nota_qp, default_legacy_contratista=BENEFICIARIO_CAJA_VENTI,
+                    )
                     np_d = dict(fg_d.get("Notas_Pagos", {}))
                     if nueva_nota_qp.strip():
                         np_d[col_qp_sel] = nueva_nota_qp.strip()
@@ -5882,7 +5907,10 @@ def _render_cuadro_pagos_semanales(proy_name: str, proy_data: dict):
                     d_cur_qp["fila_gestion"] = fg_d
                 elif tipo_qp == "gg":
                     fgg_d = dict(d_cur_qp.get("fila_gg", {}))
-                    registrar_pago_en_fila_dict(fgg_d, col_qp_sel, con_qp_final, tipo_qp_pago, fecha_qp_sel, nuevo_monto_qp, nota=nueva_nota_qp)
+                    registrar_pago_en_fila_dict(
+                        fgg_d, col_qp_sel, BENEFICIARIO_CAJA_VENTI, tipo_qp_pago, fecha_qp_sel, nuevo_monto_qp,
+                        nota=nueva_nota_qp, default_legacy_contratista=BENEFICIARIO_CAJA_VENTI,
+                    )
                     np_d = dict(fgg_d.get("Notas_Pagos", {}))
                     if nueva_nota_qp.strip():
                         np_d[col_qp_sel] = nueva_nota_qp.strip()
@@ -6149,7 +6177,7 @@ def _render_cuadro_pagos_semanales(proy_name: str, proy_data: dict):
             val_str = "" if is_zero else f"{pref_m}{v_num:,.2f}"
             nota_manual_txt = safe_str(np_dict_r.get(c_s, "")).strip()
             disp_inner_c, corner_dot_c, tooltip_full_c, pagos_celda_c, def_con_c = build_cell_payments_badge_and_tooltip(
-                fila_d, c_s, pref_m, v_num
+                fila_d, c_s, pref_m, v_num, row_type=r_type
             )
             esc_pay_json = html_lib.escape(json.dumps(pagos_celda_c, ensure_ascii=False), quote=True).replace("\r\n", "&#10;").replace("\r", "&#10;").replace("\n", "&#10;")
             esc_def_con = html_lib.escape(def_con_c, quote=True)
@@ -6277,10 +6305,13 @@ def _render_cuadro_pagos_semanales(proy_name: str, proy_data: dict):
         esc_mon_g = html_lib.escape(mon_g, quote=True)
         esc_pref_g = html_lib.escape(pref_g, quote=True)
 
+        sub_venti_row = "Caja Venti · Utilidades" if r_type_cargo == "gestion" else "Caja Venti · Gastos Generales"
         tds_sem_g = _build_payment_cells_html(fila_cargo, pref_g, nom_cargo, r_type_cargo, 0)
         trs_body.append(
             f"<tr data-row-type='{r_type_cargo}' data-row-idx='0' style='background:#FFFFFF; color:#262320;'>"
-            f"<td style='padding:6px 12px; text-align:left; border:{border_grid}; font-weight:500; position:sticky; left:0; background:#FFFFFF; z-index:1;'>{html_lib.escape(nom_cargo)}</td>"
+            f"<td style='padding:6px 12px; text-align:left; border:{border_grid}; font-weight:500; position:sticky; left:0; background:#FFFFFF; z-index:1;'>"
+            f"<div><span>{html_lib.escape(nom_cargo)}</span>"
+            f"<span style='display:block; font-size:10.5px; color:#4A7C59; font-weight:600; margin-top:1px;'>🏦 {sub_venti_row}</span></div></td>"
             f"<td class='cota-editable-cell' data-row-type='{r_type_cargo}' data-row-idx='0' data-col-field='Moneda' data-raw-val='{esc_mon_g}' "
             f"title='Haz clic para alternar Soles / Dólares' style='padding:6px 8px; text-align:center; border:{border_grid};'>{html_lib.escape(mon_g)}</td>"
             f"<td class='cota-editable-cell' data-row-type='{r_type_cargo}' data-row-idx='0' data-col-field='TOTAL' data-raw-val='{tot_g_val:.2f}' data-pref='{esc_pref_g}' "

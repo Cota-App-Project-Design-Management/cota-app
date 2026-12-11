@@ -10,6 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from cota.cotizacion import (
+    BENEFICIARIO_CAJA_VENTI,
     _extraer_contratista_de_notas,
     _formatear_fecha_ddmmyyyy,
     _normalizar_col_pago_name,
@@ -22,7 +23,7 @@ from cota.utils import safe_float, safe_str
 
 
 def build_cell_payments_badge_and_tooltip(
-    fila_d: dict, c_s: str, pref_m: str, v_num: float
+    fila_d: dict, c_s: str, pref_m: str, v_num: float, row_type: str = "contratista"
 ) -> tuple[str, str, str, list[dict], str]:
     """
     Construye el HTML interno, el indicador visual de esquina y el texto tooltip de una celda semanal,
@@ -30,6 +31,9 @@ def build_cell_payments_badge_and_tooltip(
     """
     pd_map = fila_d.get("Pagos_Detalle", {}) if isinstance(fila_d.get("Pagos_Detalle"), dict) else {}
     pagos_celda = _normalizar_detalle_pagos_celda(pd_map.get(c_s, []), c_s)
+    es_caja_venti = row_type in ("gestion", "gg")
+    if es_caja_venti and pagos_celda:
+        pagos_celda = [dict(p, contratista=BENEFICIARIO_CAJA_VENTI) for p in pagos_celda]
     np_dict = fila_d.get("Notas_Pagos", {}) if isinstance(fila_d.get("Notas_Pagos"), dict) else {}
     nota_manual = safe_str(np_dict.get(c_s, "")).strip()
 
@@ -38,7 +42,7 @@ def build_cell_payments_badge_and_tooltip(
 
     tooltip_lines = []
     for p in pagos_celda:
-        con_txt = p.get("contratista") or "Sin contratista"
+        con_txt = BENEFICIARIO_CAJA_VENTI if es_caja_venti else (p.get("contratista") or "Sin contratista")
         f_txt = _formatear_fecha_ddmmyyyy(p.get("fecha", ""))
         m_txt = f"{pref_m}{safe_float(p.get('monto', 0.0), 0.0):,.2f}"
         tooltip_lines.append(f"{con_txt} · {p.get('tipo', '')} ({f_txt}): {m_txt}")
@@ -67,7 +71,7 @@ def build_cell_payments_badge_and_tooltip(
             f"border-top:7px solid {cor_color}; border-left:7px solid transparent;'></span>"
         )
 
-    default_contra = _extraer_contratista_de_notas(fila_d.get("Notas", ""))
+    default_contra = BENEFICIARIO_CAJA_VENTI if es_caja_venti else _extraer_contratista_de_notas(fila_d.get("Notas", ""))
     return disp_inner, corner_dot, tooltip_txt, pagos_celda, default_contra
 
 
@@ -179,6 +183,7 @@ def build_pagos_floating_ui_js() -> str:
         const colLabels = payload.colLabels || {};
         const colExportLabels = payload.colExportLabels || {};
         const contractorsMaster = Array.isArray(payload.contractors) ? payload.contractors : [];
+        const studioBeneficiary = String(payload.studioBeneficiary || 'Venti').trim() || 'Venti';
         const paymentTypes = Array.isArray(payload.paymentTypes) ? payload.paymentTypes : ['Adelanto', 'Valorización', 'Liquidación'];
         let allPayments = Array.isArray(payload.payments) ? payload.payments.slice() : [];
         const todayIso = payload.todayIso || new Date().toISOString().slice(0, 10);
@@ -669,10 +674,39 @@ def build_pagos_floating_ui_js() -> str:
             const existingP = opts.editPayment || {};
             const defaultContra = opts.defaultContra || (cell ? (cell.getAttribute('data-cota-default-contractor') || '') : '');
 
-            let selContratista = existingP.contratista || '';
-            let selTipo = existingP.tipo || '';
+            const isVentiBox = (rType === 'gestion' || rType === 'gg');
+            const ventiConceptoLbl = (rType === 'gestion') ? 'Utilidades (Gestión y Supervisión)' : 'Gastos Generales';
+            let selContratista = isVentiBox ? studioBeneficiary : (existingP.contratista || '');
+            let selTipo = existingP.tipo || (isVentiBox ? (String(colField || '').toUpperCase().indexOf('ADELANTO') >= 0 ? 'Adelanto' : 'Valorización') : '');
             const initFecha = existingP.fecha || todayIso;
             const initMonto = opts.initialMonto != null ? String(opts.initialMonto) : (existingP.monto ? String(existingP.monto) : '');
+
+            const beneficiaryRowHtml = isVentiBox ? `
+                                <tr>
+                                    <td class="cota-reg-label-cell">Caja Destino:</td>
+                                    <td class="cota-reg-field-cell">
+                                        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px; border-radius:7px; background:#F0F7F2; border:1px solid #4A7C59; color:#262320; font-size:12.5px; font-weight:700;">
+                                            <span>🏦 ${escHtml(studioBeneficiary)}</span>
+                                            <span style="font-size:11px; font-weight:600; color:#4A7C59;">${escHtml(ventiConceptoLbl)}</span>
+                                        </div>
+                                    </td>
+                                </tr>` : `
+                                <tr>
+                                    <td class="cota-reg-label-cell">Contratista:</td>
+                                    <td class="cota-reg-field-cell">
+                                        <button type="button" class="cota-dd-trigger" id="cota_reg_contra_btn">
+                                            <span id="cota_reg_contra_val" style="color:${selContratista ? '#262320' : '#6E665E'};">${escHtml(selContratista || 'Seleccionar contratista...')}</span>
+                                            <span>▾</span>
+                                        </button>
+                                        <div class="cota-dd-menu" id="cota_reg_contra_menu" style="display:none;">
+                                            <div class="cota-dd-search-wrap">
+                                                <span>🔍</span>
+                                                <input type="text" class="cota-dd-search-inp" id="cota_reg_contra_search" placeholder="Buscar o escribir contratista..." />
+                                            </div>
+                                            <div class="cota-dd-list" id="cota_reg_contra_list"></div>
+                                        </div>
+                                    </td>
+                                </tr>`;
 
             const modal = parentDoc.createElement('div');
             modal.id = 'cota_pagos_registro_modal';
@@ -689,22 +723,7 @@ def build_pagos_floating_ui_js() -> str:
                     <div style="padding:14px 16px;">
                         <table class="cota-reg-table">
                             <tbody>
-                                <tr>
-                                    <td class="cota-reg-label-cell">Contratista:</td>
-                                    <td class="cota-reg-field-cell">
-                                        <button type="button" class="cota-dd-trigger" id="cota_reg_contra_btn">
-                                            <span id="cota_reg_contra_val" style="color:${selContratista ? '#262320' : '#6E665E'};">${escHtml(selContratista || 'Seleccionar contratista...')}</span>
-                                            <span>▾</span>
-                                        </button>
-                                        <div class="cota-dd-menu" id="cota_reg_contra_menu" style="display:none;">
-                                            <div class="cota-dd-search-wrap">
-                                                <span>🔍</span>
-                                                <input type="text" class="cota-dd-search-inp" id="cota_reg_contra_search" placeholder="Buscar o escribir contratista..." />
-                                            </div>
-                                            <div class="cota-dd-list" id="cota_reg_contra_list"></div>
-                                        </div>
-                                    </td>
-                                </tr>
+                                ${beneficiaryRowHtml}
                                 <tr>
                                     <td class="cota-reg-label-cell">Tipo de Pago:</td>
                                     <td class="cota-reg-field-cell">
@@ -793,41 +812,50 @@ def build_pagos_floating_ui_js() -> str:
             }
 
             function toggleMenu(menuEl, btnEl, otherMenuEl, otherBtnEl, searchEl, renderFn) {
+                if (!menuEl || !btnEl) return;
                 const willOpen = menuEl.style.display === 'none';
-                otherMenuEl.style.display = 'none';
-                otherBtnEl.classList.remove('is-open');
+                if (otherMenuEl) otherMenuEl.style.display = 'none';
+                if (otherBtnEl) otherBtnEl.classList.remove('is-open');
                 if (willOpen) {
-                    renderFn(searchEl.value);
+                    renderFn(searchEl ? searchEl.value : '');
                     menuEl.style.display = 'block';
                     btnEl.classList.add('is-open');
-                    setTimeout(() => { searchEl.focus(); }, 20);
+                    if (searchEl) setTimeout(() => { searchEl.focus(); }, 20);
                 } else {
                     menuEl.style.display = 'none';
                     btnEl.classList.remove('is-open');
                 }
             }
 
-            contraBtn.addEventListener('click', function(ev) {
-                ev.stopPropagation();
-                toggleMenu(contraMenu, contraBtn, tipoMenu, tipoBtn, contraSearch, renderContraOptions);
-            });
+            if (contraBtn && contraMenu) {
+                contraBtn.addEventListener('click', function(ev) {
+                    ev.stopPropagation();
+                    toggleMenu(contraMenu, contraBtn, tipoMenu, tipoBtn, contraSearch, renderContraOptions);
+                });
+            }
             tipoBtn.addEventListener('click', function(ev) {
                 ev.stopPropagation();
                 toggleMenu(tipoMenu, tipoBtn, contraMenu, contraBtn, tipoSearch, renderTipoOptions);
             });
-            contraSearch.addEventListener('input', function() { renderContraOptions(contraSearch.value); });
+            if (contraSearch) {
+                contraSearch.addEventListener('input', function() { renderContraOptions(contraSearch.value); });
+            }
             tipoSearch.addEventListener('input', function() { renderTipoOptions(tipoSearch.value); });
 
-            contraList.addEventListener('click', function(ev) {
-                const b = ev.target.closest('[data-pick-contra]');
-                if (!b) return;
-                selContratista = b.getAttribute('data-pick-contra') || '';
-                contraValSpan.textContent = selContratista;
-                contraValSpan.style.color = '#262320';
-                contraMenu.style.display = 'none';
-                contraBtn.classList.remove('is-open');
-                errBox.style.display = 'none';
-            });
+            if (contraList) {
+                contraList.addEventListener('click', function(ev) {
+                    const b = ev.target.closest('[data-pick-contra]');
+                    if (!b) return;
+                    selContratista = b.getAttribute('data-pick-contra') || '';
+                    if (contraValSpan) {
+                        contraValSpan.textContent = selContratista;
+                        contraValSpan.style.color = '#262320';
+                    }
+                    if (contraMenu) contraMenu.style.display = 'none';
+                    if (contraBtn) contraBtn.classList.remove('is-open');
+                    errBox.style.display = 'none';
+                });
+            }
 
             tipoList.addEventListener('click', function(ev) {
                 const b = ev.target.closest('[data-pick-tipo]');
@@ -846,8 +874,8 @@ def build_pagos_floating_ui_js() -> str:
                     return;
                 }
                 if (!ev.target.closest('.cota-reg-field-cell')) {
-                    contraMenu.style.display = 'none';
-                    contraBtn.classList.remove('is-open');
+                    if (contraMenu) contraMenu.style.display = 'none';
+                    if (contraBtn) contraBtn.classList.remove('is-open');
                     tipoMenu.style.display = 'none';
                     tipoBtn.classList.remove('is-open');
                 }
