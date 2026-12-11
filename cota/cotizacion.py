@@ -7655,9 +7655,9 @@ def exportar_cuadro_pagos_semanales_excel(
         if isinstance(pd_ges, dict) and isinstance(pd_ges.get(c_name), list):
             for p_it in pd_ges.get(c_name, []):
                 if isinstance(p_it, dict) and safe_float(p_it.get("monto", 0.0), 0.0) > 0:
-                    c_nom = safe_str(p_it.get("contratista", "")).strip() or "Sin contratista"
+                    c_nom = BENEFICIARIO_CAJA_VENTI
                     t_nom = safe_str(p_it.get("tipo", "")).strip() or "Pago"
-                    f_str = _formatear_fecha_corta(p_it.get("fecha", ""))
+                    f_str = _formatear_fecha_ddmmyyyy(p_it.get("fecha", ""))
                     m_str = f"{safe_float(p_it.get('monto', 0.0), 0.0):,.2f}"
                     comment_lines_ges.append(f"• {c_nom} ({t_nom} - {f_str}): {m_str}")
         if isinstance(np_ges, dict) and c_name in np_ges and np_ges[c_name]:
@@ -7702,9 +7702,9 @@ def exportar_cuadro_pagos_semanales_excel(
         if isinstance(pd_gg, dict) and isinstance(pd_gg.get(c_name), list):
             for p_it in pd_gg.get(c_name, []):
                 if isinstance(p_it, dict) and safe_float(p_it.get("monto", 0.0), 0.0) > 0:
-                    c_nom = safe_str(p_it.get("contratista", "")).strip() or "Sin contratista"
+                    c_nom = BENEFICIARIO_CAJA_VENTI
                     t_nom = safe_str(p_it.get("tipo", "")).strip() or "Pago"
-                    f_str = _formatear_fecha_corta(p_it.get("fecha", ""))
+                    f_str = _formatear_fecha_ddmmyyyy(p_it.get("fecha", ""))
                     m_str = f"{safe_float(p_it.get('monto', 0.0), 0.0):,.2f}"
                     comment_lines_gg.append(f"• {c_nom} ({t_nom} - {f_str}): {m_str}")
         if isinstance(np_gg, dict) and c_name in np_gg and np_gg[c_name]:

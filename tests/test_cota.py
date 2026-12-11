@@ -3539,6 +3539,8 @@ def test_pagos_gestion_y_gg_directo_caja_venti():
     from cota.cotizacion import (
         BENEFICIARIO_CAJA_VENTI,
         aplicar_edicion_inline_cuadro_pagos,
+        exportar_cuadro_pagos_semanales_excel,
+        exportar_cuadro_pagos_semanales_pdf,
         guardar_cuadro_pagos_semanales_proyecto,
         obtener_contratistas_disponibles_proyecto,
         obtener_cuadro_pagos_semanales_proyecto,
@@ -3658,4 +3660,10 @@ def test_pagos_gestion_y_gg_directo_caja_venti():
     js_ui = build_pagos_floating_ui_js()
     assert "Caja Destino:" in js_ui
     assert "studioBeneficiary" in js_ui
+
+    # Exportar a Excel y PDF con pagos detallados en gestion y gg no debe fallar
+    xlsx_bytes = exportar_cuadro_pagos_semanales_excel(proy, d_cur)
+    assert isinstance(xlsx_bytes, (bytes, bytearray)) and len(xlsx_bytes) > 1000
+    pdf_bytes = exportar_cuadro_pagos_semanales_pdf(proy, d_cur)
+    assert isinstance(pdf_bytes, (bytes, bytearray)) and pdf_bytes[:4] == b"%PDF"
 
