@@ -5942,8 +5942,11 @@ def _agregar_resumen_pagos_semanal_pdf(
     brand_rgb: tuple[int, int, int],
     dark_rgb: tuple[int, int, int],
     semana_resumen: str | None = None,
+    soft_rgb: tuple[int, int, int] | None = None,
+    txt_on_brand: tuple[int, int, int] = (255, 255, 255),
+    margin_x: float = 10.0,
 ):
-    """Agrega al PDF exportado el resumen semanal por contratista (solo Contratista y Monto)."""
+    """Agrega al PDF exportado el resumen semanal por contratista (solo Contratista y Monto) con estética limpia tipo Presupuesto."""
     from cota.pdf import safe_pdf_str
 
     semanas_target = _resolver_semanas_resumen_export(data_cuadro, semana_resumen=semana_resumen)
@@ -5952,9 +5955,8 @@ def _agregar_resumen_pagos_semanal_pdf(
 
     explicit_sem = bool(semana_resumen or safe_str(data_cuadro.get("semana_resumen", "")).strip())
     b_r, b_g, b_b = brand_rgb
-    d_r, d_g, d_b = dark_rgb
-    w_con = 85.0
-    w_mto = 40.0
+    w_con = 86.0
+    w_mto = 38.0
     w_tot_blk = w_con + w_mto
 
     for col_w in semanas_target:
@@ -5962,52 +5964,60 @@ def _agregar_resumen_pagos_semanal_pdf(
         if not items and not explicit_sem:
             continue
 
-        need_h = 18.0 + max(1, len(items)) * 5.8
-        if pdf.get_y() + need_h > 195.0:
+        need_h = 20.0 + max(1, len(items)) * 6.0
+        if pdf.get_y() + need_h > 194.0:
             pdf.add_page()
+            pdf.set_y(12.0)
         else:
-            pdf.ln(5)
+            pdf.ln(5.5)
 
         lbl_w = etiqueta_export_columna_pago(col_w).upper()
-        pdf.set_fill_color(b_r, b_g, b_b)
-        pdf.set_text_color(255, 255, 255)
-        pdf.set_draw_color(d_r, d_g, d_b)
-        pdf.set_font("Helvetica", "B", 8.5)
-        pdf.cell(w_tot_blk, 6.5, safe_pdf_str(f"RESUMEN DE PAGOS - {lbl_w}"), border=1, align="C", fill=True, new_x="LMARGIN", new_y="NEXT")
+        pdf.set_draw_color(208, 201, 189)
 
-        pdf.set_fill_color(38, 35, 32)
-        pdf.set_text_color(255, 255, 255)
+        # Cabecera del bloque en Color de Marca (igual al Presupuesto)
+        pdf.set_x(margin_x)
+        pdf.set_fill_color(b_r, b_g, b_b)
+        pdf.set_text_color(*txt_on_brand)
         pdf.set_font("Helvetica", "B", 8.0)
-        pdf.cell(w_con, 5.5, safe_pdf_str("Contratista"), border=1, align="L", fill=True)
-        pdf.cell(w_mto, 5.5, safe_pdf_str("Monto"), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(w_tot_blk, 6.4, safe_pdf_str(f"RESUMEN DE PAGOS  -  {lbl_w}"), border=1, align="C", fill=True, new_x="LMARGIN", new_y="NEXT")
+
+        # Sub-cabecera en gris piedra cálido (#EFECE6) como el Presupuesto (sin barra negra)
+        pdf.set_x(margin_x)
+        pdf.set_fill_color(239, 236, 230)
+        pdf.set_text_color(38, 35, 32)
+        pdf.set_font("Helvetica", "B", 7.8)
+        pdf.cell(w_con, 5.8, safe_pdf_str("  Contratista"), border=1, align="L", fill=True)
+        pdf.cell(w_mto, 5.8, safe_pdf_str("Monto  "), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
 
         if not items:
+            pdf.set_x(margin_x)
             pdf.set_fill_color(255, 255, 255)
             pdf.set_text_color(110, 102, 94)
-            pdf.set_font("Helvetica", "I", 8.0)
-            pdf.cell(w_tot_blk, 5.5, safe_pdf_str("Sin pagos registrados en esta semana"), border=1, align="C", fill=True, new_x="LMARGIN", new_y="NEXT")
+            pdf.set_font("Helvetica", "I", 7.8)
+            pdf.cell(w_tot_blk, 5.8, safe_pdf_str("Sin pagos registrados en esta semana"), border=1, align="C", fill=True, new_x="LMARGIN", new_y="NEXT")
             continue
 
         pdf.set_fill_color(255, 255, 255)
         pdf.set_text_color(38, 35, 32)
-        pdf.set_font("Helvetica", "", 8.0)
+        pdf.set_font("Helvetica", "", 7.8)
         monedas_set = set()
         sum_uniq = 0.0
         for it in items:
             mon_i = it.get("moneda", "Soles")
             monedas_set.add(mon_i)
             sum_uniq += float(it["monto"])
-            pdf.cell(w_con, 5.5, safe_pdf_str(it["contratista"])[:52], border=1, align="L", fill=True)
-            pdf.cell(w_mto, 5.5, safe_pdf_str(f"{it['pref']}{it['monto']:,.2f}"), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
+            pdf.set_x(margin_x)
+            pdf.cell(w_con, 5.8, safe_pdf_str(f"  {it['contratista']}")[:54], border=1, align="L", fill=True)
+            pdf.cell(w_mto, 5.8, safe_pdf_str(f"{it['pref']}{it['monto']:,.2f}  "), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
 
         if len(monedas_set) == 1:
             pref_u = "$ " if next(iter(monedas_set)) == "Dólares" else "S/ "
+            pdf.set_x(margin_x)
             pdf.set_fill_color(b_r, b_g, b_b)
-            pdf.set_text_color(255, 255, 255)
+            pdf.set_text_color(*txt_on_brand)
             pdf.set_font("Helvetica", "B", 8.0)
-            pdf.cell(w_con, 5.8, safe_pdf_str("TOTAL SEMANA"), border=1, align="L", fill=True)
-            pdf.cell(w_mto, 5.8, safe_pdf_str(f"{pref_u}{sum_uniq:,.2f}"), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
-
+            pdf.cell(w_con, 6.2, safe_pdf_str("  TOTAL SEMANA"), border=1, align="L", fill=True)
+            pdf.cell(w_mto, 6.2, safe_pdf_str(f"{pref_u}{sum_uniq:,.2f}  "), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
 
 PARTIDAS_PAGOS_DEFAULT = [
     "OBRAS CIVILES",
@@ -7337,25 +7347,46 @@ def exportar_cuadro_pagos_semanales_excel(
 ) -> bytes:
     """
     Exporta el Cuadro de Pagos Semanales por Partida/Contratista a un archivo Excel (.xlsx)
-    con el diseño, símbolos de moneda ('S/' o '$'), marca/logo del Estudio y fórmulas exactas.
+    con la misma estética limpia del Presupuesto (logo sobre fondo blanco, encabezado ordenado,
+    símbolos de moneda 'S/' o '$', color de marca del Estudio y fórmulas exactas).
     """
     from openpyxl.drawing.image import Image as XLImage
-    from cota.utils import normalizar_hex_color, obtener_marca_estudio, oscurecer_hex_color, preparar_logo_png_bytes
+    from cota.utils import (
+        aclarar_hex_color,
+        hex_a_rgb,
+        normalizar_hex_color,
+        obtener_marca_estudio,
+        oscurecer_hex_color,
+        preparar_logo_png_bytes,
+    )
 
     if data_cuadro is None:
         data_cuadro = obtener_cuadro_pagos_semanales_proyecto(proy_name)
     res = calcular_resumen_cuadro_pagos_semanales(data_cuadro)
 
     marca = obtener_marca_estudio()
-    brand_hex = normalizar_hex_color(brand_color or marca.get("brand_color", "#C85A32")).lstrip("#")
-    brand_dark_hex = oscurecer_hex_color(f"#{brand_hex}", 0.84).lstrip("#")
+    brand_hex_full = normalizar_hex_color(brand_color or marca.get("brand_color", "#C85A32"))
+    brand_hex = brand_hex_full.lstrip("#")
+    brand_soft_hex = aclarar_hex_color(brand_hex_full, 0.88).lstrip("#")
     nom_estudio = (studio_name if studio_name is not None else marca.get("studio_name", "")).strip()
+
+    b_r, b_g, b_b = hex_a_rgb(brand_hex_full)
+    lum_brand = 0.299 * b_r + 0.587 * b_g + 0.114 * b_b
+    brand_txt_hex = "262320" if lum_brand > 185 else "FFFFFF"
 
     if logo_bytes is not None:
         logo_png, logo_dims = preparar_logo_png_bytes(logo_bytes)
     else:
         logo_png = marca.get("logo_png_bytes")
         logo_dims = marca.get("logo_size")
+
+    def _fit_xl_logo(max_w: float, max_h: float):
+        xl_img = XLImage(io.BytesIO(logo_png))
+        if logo_dims and logo_dims[0] > 0 and logo_dims[1] > 0:
+            ratio = min(max_w / float(logo_dims[0]), max_h / float(logo_dims[1]))
+            xl_img.width = max(18, int(round(logo_dims[0] * ratio)))
+            xl_img.height = max(14, int(round(logo_dims[1] * ratio)))
+        return xl_img
 
     FMT_SOLES = '"S/ "#,##0.00'
     FMT_USD = '"$ "#,##0.00'
@@ -7367,7 +7398,6 @@ def exportar_cuadro_pagos_semanales_excel(
         m = df_p[df_p["Nombre"] == proy_name]
         if not m.empty:
             cliente = safe_str(m.iloc[0].get("Cliente", ""))
-            fecha = safe_str(m.iloc[0].get("Inicio", "")) or fecha
 
     cols_pago = res["cols_pago"]
     cols_por_pagar = set(res["cols_por_pagar"])
@@ -7382,33 +7412,43 @@ def exportar_cuadro_pagos_semanales_excel(
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
+    if nom_estudio:
+        ws.oddHeader.center.text = f"&B{nom_estudio.upper()} — CONTROL DE PAGOS"
 
     font_family = "Calibri"
-    f_title = Font(name=font_family, size=11, bold=True, color="FFFFFF")
-    f_banner_sub = Font(name=font_family, size=9, bold=True, color="EFECE6")
-    f_header = Font(name=font_family, size=10, bold=True, color="FFFFFF")
-    f_por_pagar = Font(name=font_family, size=9, bold=True, color="FFFFFF")
-    f_section = Font(name=font_family, size=10, bold=True, underline="single", color="262320")
+    f_meta_lbl = Font(name=font_family, size=10, bold=True, color="262320")
+    f_title = Font(name=font_family, size=10, bold=True, color="262320")
+    f_meta_val = Font(name=font_family, size=10, bold=False, color="262320")
+    f_banner_sub = Font(name=font_family, size=8, bold=True, color=brand_hex)
+    f_header = Font(name=font_family, size=10, bold=True, color=brand_txt_hex)
+    f_por_pagar = Font(name=font_family, size=9, bold=True, color=brand_hex)
+    f_section = Font(name=font_family, size=10, bold=True, color="262320")
     f_row = Font(name=font_family, size=10, bold=False, color="262320")
+    f_row_bold = Font(name=font_family, size=10, bold=True, color="262320")
     f_row_paid = Font(name=font_family, size=10, bold=False, color="D92B2B")
-    f_subtotal = Font(name=font_family, size=10, bold=True, color="FFFFFF")
-    f_total = Font(name=font_family, size=10, bold=True, color="FFFFFF")
-    f_usd = Font(name=font_family, size=10, bold=True, color="FFFFFF")
+    f_subtotal = Font(name=font_family, size=10, bold=True, color="262320")
+    f_total = Font(name=font_family, size=10, bold=True, color=brand_txt_hex)
+    f_usd = Font(name=font_family, size=10, bold=True, color="262320")
     f_pagado_hi = Font(name=font_family, size=10, bold=True, color="262320")
 
-    fill_clay = PatternFill(start_color=brand_hex, end_color=brand_hex, fill_type="solid")
-    fill_logo_box = PatternFill(start_color="262320", end_color="262320", fill_type="solid")
-    fill_header = fill_clay
-    fill_por_pagar = PatternFill(start_color=brand_dark_hex, end_color=brand_dark_hex, fill_type="solid")
-    fill_section = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
-    fill_subtotal = fill_clay
-    fill_total = fill_clay
-    fill_usd = fill_clay
-    fill_pagado_hi = PatternFill(start_color="FFE066", end_color="FFE066", fill_type="solid")
+    fill_brand = PatternFill(start_color=brand_hex, end_color=brand_hex, fill_type="solid")
+    fill_brand_soft = PatternFill(start_color=brand_soft_hex, end_color=brand_soft_hex, fill_type="solid")
+    fill_logo_box = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    fill_meta_lbl = PatternFill(start_color="EFECE6", end_color="EFECE6", fill_type="solid")
+    fill_meta_val = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    fill_header = fill_brand
+    fill_por_pagar = fill_brand_soft
+    fill_section = fill_brand_soft
+    fill_subtotal = PatternFill(start_color="EFECE6", end_color="EFECE6", fill_type="solid")
+    fill_total = fill_brand
+    fill_usd = fill_brand_soft
+    fill_pagado_hi = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
 
     thin_side = Side(border_style="thin", color="D0C9BD")
+    brand_med_side = Side(border_style="medium", color=brand_hex)
     med_bottom = Side(border_style="medium", color="262320")
     border_cell = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    border_header_col = Border(left=thin_side, right=thin_side, top=brand_med_side, bottom=brand_med_side)
     border_closing = Border(left=thin_side, right=thin_side, top=thin_side, bottom=med_bottom)
 
     align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -7431,55 +7471,61 @@ def exportar_cuadro_pagos_semanales_excel(
     let_saldo = get_column_letter(col_idx_saldo)
     let_notas = get_column_letter(col_idx_notas)
 
-    # Encabezado ordenado de Proyecto, Cliente, Fecha, TC y Logo del Estudio
+    # Encabezado limpio tipo Presupuesto: Proyecto/Fecha + Cliente/TC y Logo sobre fondo BLANCO
     ws.row_dimensions[1].height = 24
     ws.row_dimensions[2].height = 24
+    ws.row_dimensions[3].height = 8
     for r_ban in (1, 2):
         for c_i in range(2, col_idx_notas + 1):
             c_l = get_column_letter(c_i)
-            ws[f"{c_l}{r_ban}"].fill = fill_logo_box if c_i == col_idx_notas else fill_clay
-            ws[f"{c_l}{r_ban}"].font = f_title
+            ws[f"{c_l}{r_ban}"].fill = fill_logo_box if c_i == col_idx_notas else fill_meta_val
+            ws[f"{c_l}{r_ban}"].font = f_meta_val
             ws[f"{c_l}{r_ban}"].border = border_cell
 
     ws["B1"] = "Proyecto:"
-    ws["B1"].font = f_title
+    ws["B1"].font = f_meta_lbl
+    ws["B1"].fill = fill_meta_lbl
+    ws["B1"].alignment = align_left
     ws["C1"] = proy_name
     ws["C1"].font = f_title
+    ws["C1"].alignment = align_left
 
     ws["E1"] = "Fecha:"
-    ws["E1"].font = f_title
+    ws["E1"].font = f_meta_lbl
+    ws["E1"].fill = fill_meta_lbl
     ws["E1"].alignment = align_right
     ws["F1"] = fecha
-    ws["F1"].font = f_title
+    ws["F1"].font = f_meta_lbl
+    ws["F1"].fill = fill_meta_val
     ws["F1"].alignment = align_center
 
     ws["B2"] = "Cliente:"
-    ws["B2"].font = f_title
+    ws["B2"].font = f_meta_lbl
+    ws["B2"].fill = fill_meta_lbl
+    ws["B2"].alignment = align_left
     ws["C2"] = cliente
-    ws["C2"].font = f_title
+    ws["C2"].font = f_meta_val
+    ws["C2"].alignment = align_left
 
     ws["E2"] = "TC:"
-    ws["E2"].font = f_title
+    ws["E2"].font = f_meta_lbl
+    ws["E2"].fill = fill_meta_lbl
     ws["E2"].alignment = align_right
     ws["F2"] = float(tc)
     ws["F2"].font = f_title
+    ws["F2"].fill = fill_meta_val
     ws["F2"].number_format = '"S/ "0.00'
     ws["F2"].alignment = align_center
 
     ws.merge_cells(f"{let_notas}1:{let_notas}2")
-    ws[f"{let_notas}1"] = nom_estudio.upper() if nom_estudio else "COTA"
+    ws[f"{let_notas}1"] = nom_estudio.upper() if nom_estudio else ""
     ws[f"{let_notas}1"].font = f_banner_sub
+    ws[f"{let_notas}1"].fill = fill_logo_box
     ws[f"{let_notas}1"].alignment = align_center
 
     if logo_png:
         try:
-            xl_img_p = XLImage(io.BytesIO(logo_png))
-            if logo_dims and logo_dims[1] > 0:
-                target_h_p = 30
-                target_w_p = min(150, max(28, int(round(logo_dims[0] * (target_h_p / float(logo_dims[1]))))))
-                xl_img_p.width = target_w_p
-                xl_img_p.height = target_h_p
-            ws.add_image(xl_img_p, f"{let_notas}1")
+            ws.add_image(_fit_xl_logo(135, 38), f"{let_notas}1")
             ws[f"{let_notas}1"] = ""
         except Exception:
             pass
@@ -7496,7 +7542,7 @@ def exportar_cuadro_pagos_semanales_excel(
     headers.append((col_idx_saldo, "SALDO"))
     headers.append((col_idx_notas, "Notas"))
 
-    ws.row_dimensions[4].height = 24
+    ws.row_dimensions[4].height = 25
     for c_i, h_text in headers:
         c_let = get_column_letter(c_i)
         cell = ws[f"{c_let}4"]
@@ -7504,13 +7550,13 @@ def exportar_cuadro_pagos_semanales_excel(
         cell.font = f_header
         cell.fill = fill_header
         cell.alignment = align_center
-        cell.border = border_cell
+        cell.border = border_header_col
 
-    # Fila 5: Indicadores "Por Pagar" sobre las semanas pendientes (franja continua del color de marca)
-    ws.row_dimensions[5].height = 18
+    # Fila 5: Indicadores "Por Pagar" sobre las semanas pendientes (tinta suave del color de marca)
+    ws.row_dimensions[5].height = 18 if cols_por_pagar else 6
     for c_i in range(2, col_idx_notas + 1):
         c_let = get_column_letter(c_i)
-        ws[f"{c_let}5"].fill = fill_header
+        ws[f"{c_let}5"].fill = fill_por_pagar if cols_por_pagar else fill_meta_val
         ws[f"{c_let}5"].border = border_cell
     for i_c, c_name in enumerate(cols_pago):
         c_let = get_column_letter(5 + i_c)
@@ -7522,9 +7568,11 @@ def exportar_cuadro_pagos_semanales_excel(
             cell.alignment = align_center
             cell.border = border_cell
 
-    # Fila 6: TRABAJOS CONTRATISTAS
+    # Fila 6: TRABAJOS CONTRATISTAS (en tinta suave del Estudio, igual a partidas del Presupuesto)
+    ws.row_dimensions[6].height = 21
     ws["B6"] = "TRABAJOS CONTRATISTAS"
     ws["B6"].font = f_section
+    ws["B6"].alignment = align_left
     for c_i in range(2, col_idx_notas + 1):
         c_let = get_column_letter(c_i)
         ws[f"{c_let}6"].fill = fill_section
@@ -7550,6 +7598,7 @@ def exportar_cuadro_pagos_semanales_excel(
     curr_r = 7
     first_c_row = curr_r
     for f_c in res["filas_contratistas"]:
+        ws.row_dimensions[curr_r].height = 20
         part_s = safe_str(f_c.get("Partida", "")).strip()
         desc_s = safe_str(f_c.get("Descripcion", "")).strip()
         mon_c = safe_str(f_c.get("Moneda", "Soles")) or "Soles"
@@ -7608,10 +7657,11 @@ def exportar_cuadro_pagos_semanales_excel(
 
     last_c_row = max(first_c_row, curr_r - 1)
 
-    # Fila SUB TOTAL (Color de Marca + Texto Blanco)
+    # Fila SUB TOTAL (Gris piedra cálido #EFECE6, igual a SUB TOTAL (Casco) del Presupuesto)
     row_sub = curr_r
+    ws.row_dimensions[row_sub].height = 22
     ws[f"B{row_sub}"] = "SUB TOTAL"
-    ws[f"B{row_sub}"].alignment = align_center
+    ws[f"B{row_sub}"].alignment = align_left
     ws[f"C{row_sub}"] = "Soles"
     ws[f"C{row_sub}"].alignment = align_center
     for c_i in range(4, col_idx_saldo + 1):
@@ -7627,12 +7677,14 @@ def exportar_cuadro_pagos_semanales_excel(
 
     # Fila Gestión y supervisión de obras
     row_ges = row_sub + 1
+    ws.row_dimensions[row_ges].height = 20
     f_ges = res["fila_gestion"]
     mon_ges = safe_str(f_ges.get("Moneda", "Soles")) or "Soles"
     es_usd_ges = any(d in mon_ges.lower() for d in ["dolar", "dólar", "usd", "$"])
     fmt_mon_ges = FMT_USD if es_usd_ges else FMT_SOLES
 
     ws[f"B{row_ges}"] = "Gestión y supervisión de obras"
+    ws[f"B{row_ges}"].alignment = align_left
     ws[f"C{row_ges}"] = mon_ges
     ws[f"C{row_ges}"].alignment = align_center
     ws[f"D{row_ges}"] = float(f_ges["TOTAL"])
@@ -7640,7 +7692,7 @@ def exportar_cuadro_pagos_semanales_excel(
     ws[f"D{row_ges}"].alignment = align_right
     for c_i in range(2, col_idx_notas + 1):
         c_l = get_column_letter(c_i)
-        ws[f"{c_l}{row_ges}"].font = f_row
+        ws[f"{c_l}{row_ges}"].font = f_row_bold if c_i == 2 else f_row
         ws[f"{c_l}{row_ges}"].border = border_cell
     for i_c, c_name in enumerate(cols_pago):
         c_let = get_column_letter(5 + i_c)
@@ -7674,12 +7726,14 @@ def exportar_cuadro_pagos_semanales_excel(
 
     # Fila Gastos Generales
     row_gg = row_ges + 1
+    ws.row_dimensions[row_gg].height = 20
     f_gg = res["fila_gg"]
     mon_gg = safe_str(f_gg.get("Moneda", "Soles")) or "Soles"
     es_usd_gg = any(d in mon_gg.lower() for d in ["dolar", "dólar", "usd", "$"])
     fmt_mon_gg = FMT_USD if es_usd_gg else FMT_SOLES
 
     ws[f"B{row_gg}"] = "Gastos Generales"
+    ws[f"B{row_gg}"].alignment = align_left
     ws[f"C{row_gg}"] = mon_gg
     ws[f"C{row_gg}"].alignment = align_center
     ws[f"D{row_gg}"] = float(f_gg["TOTAL"])
@@ -7687,7 +7741,7 @@ def exportar_cuadro_pagos_semanales_excel(
     ws[f"D{row_gg}"].alignment = align_right
     for c_i in range(2, col_idx_notas + 1):
         c_l = get_column_letter(c_i)
-        ws[f"{c_l}{row_gg}"].font = f_row
+        ws[f"{c_l}{row_gg}"].font = f_row_bold if c_i == 2 else f_row
         ws[f"{c_l}{row_gg}"].border = border_cell
     for i_c, c_name in enumerate(cols_pago):
         c_let = get_column_letter(5 + i_c)
@@ -7719,10 +7773,11 @@ def exportar_cuadro_pagos_semanales_excel(
     ws[f"{let_saldo}{row_gg}"].alignment = align_right
     ws[f"{let_notas}{row_gg}"] = f_gg.get("Notas", "")
 
-    # Fila TOTAL Soles (Color de Marca + PAGADO en amarillo)
+    # Fila TOTAL Soles (Color de Marca + PAGADO resaltado cálido suave)
     row_tot = row_gg + 1
+    ws.row_dimensions[row_tot].height = 23
     ws[f"B{row_tot}"] = "TOTAL"
-    ws[f"B{row_tot}"].alignment = align_center
+    ws[f"B{row_tot}"].alignment = align_left
     ws[f"C{row_tot}"] = "Soles"
     ws[f"C{row_tot}"].alignment = align_center
     for c_i in range(4, col_idx_saldo + 1):
@@ -7738,10 +7793,11 @@ def exportar_cuadro_pagos_semanales_excel(
     ws[f"{let_pagado}{row_tot}"].fill = fill_pagado_hi
     ws[f"{let_pagado}{row_tot}"].font = f_pagado_hi
 
-    # Fila Dólares (Color de Marca + PAGADO en amarillo)
+    # Fila Dólares (Tinta suave del Estudio igual al Presupuesto + PAGADO cálido suave)
     row_usd = row_tot + 1
+    ws.row_dimensions[row_usd].height = 23
     ws[f"B{row_usd}"] = "TOTAL (USD)"
-    ws[f"B{row_usd}"].alignment = align_center
+    ws[f"B{row_usd}"].alignment = align_left
     ws[f"C{row_usd}"] = "Dólares"
     ws[f"C{row_usd}"].alignment = align_center
     for c_i in range(4, col_idx_saldo + 1):
@@ -7802,13 +7858,21 @@ def exportar_cuadro_pagos_semanales_pdf(
     logo_bytes: bytes = None,
 ) -> bytes:
     """
-    Exporta el Cuadro de Pagos Semanales a PDF horizontal (Landscape A4) con encabezados
-    'Semana 1', 'Semana 2', etc., franjas en el color de marca del Estudio, logo incrustado,
-    pagos realizados en rojo (#D92B2B) y Total Pagado resaltado en amarillo.
+    Exporta el Cuadro de Pagos Semanales a PDF horizontal (Landscape A4) replicando
+    la misma estética limpia y editorial del Presupuesto (logo sobre fondo blanco a la izquierda,
+    encabezado Proyecto/Fecha + Cliente/TC, bordes suaves #D0C9BD, SUB TOTAL en gris piedra,
+    TOTAL en color de marca y Dólares en tinta suave del Estudio).
     """
     from fpdf import FPDF
     from cota.pdf import safe_pdf_str
-    from cota.utils import hex_a_rgb, normalizar_hex_color, obtener_marca_estudio, oscurecer_hex_color, preparar_logo_png_bytes
+    from cota.utils import (
+        aclarar_hex_color,
+        hex_a_rgb,
+        normalizar_hex_color,
+        obtener_marca_estudio,
+        oscurecer_hex_color,
+        preparar_logo_png_bytes,
+    )
 
     if data_cuadro is None:
         data_cuadro = obtener_cuadro_pagos_semanales_proyecto(proy_name)
@@ -7818,6 +7882,9 @@ def exportar_cuadro_pagos_semanales_pdf(
     brand_hex_full = normalizar_hex_color(brand_color or marca.get("brand_color", "#C85A32"))
     b_r, b_g, b_b = hex_a_rgb(brand_hex_full)
     d_r, d_g, d_b = hex_a_rgb(oscurecer_hex_color(brand_hex_full, 0.84))
+    s_r, s_g, s_b = hex_a_rgb(aclarar_hex_color(brand_hex_full, 0.88))
+    lum = 0.299 * b_r + 0.587 * b_g + 0.114 * b_b
+    txt_on_brand = (38, 35, 32) if lum > 185 else (255, 255, 255)
     nom_estudio = (studio_name if studio_name is not None else marca.get("studio_name", "")).strip()
 
     if logo_bytes is not None:
@@ -7832,92 +7899,148 @@ def exportar_cuadro_pagos_semanales_pdf(
         m = df_p[df_p["Nombre"] == proy_name]
         if not m.empty:
             cliente = safe_str(m.iloc[0].get("Cliente", ""))
+    fecha_hoy = datetime.date.today().strftime("%Y-%m-%d")
 
     cols_pago = res["cols_pago"]
     cols_por_pagar = set(res["cols_por_pagar"])
     tc = res["tc"]
 
-    pdf = FPDF(orientation="L", unit="mm", format="A4")
-    pdf.set_auto_page_break(auto=True, margin=10)
-    pdf.add_page()
-    pdf.set_margins(8, 8, 8)
-    pdf.set_y(8)
+    class VentiPagosPDF(FPDF):
+        def footer(self):
+            self.set_y(-11)
+            self.set_font("Helvetica", "I", 7.5)
+            self.set_text_color(110, 102, 94)
+            brand_lbl = safe_pdf_str(nom_estudio) if nom_estudio else "COTA"
+            self.cell(0, 6, f"Pagina {self.page_no()}/{{nb}}  -  {brand_lbl}", align="C")
 
-    usable_w = 281.0
-    w_desc = 52.0
-    w_mon = 15.0
-    w_tot = 22.0
-    w_pag = 22.0
-    w_sal = 22.0
+    pdf = VentiPagosPDF(orientation="L", unit="mm", format="A4")
+    pdf.alias_nb_pages()
+    pdf.set_auto_page_break(auto=True, margin=13)
+    pdf.set_margins(10, 10, 10)
+    pdf.add_page()
+    pdf.set_y(10)
+
+    margin_x = 10.0
+    usable_w = 277.0  # A4 Landscape 297mm - 2*10mm (igual al Presupuesto)
+    w_logo = 22.0
+    w_desc = 58.0
+    w_mon = 16.0
+    w_tot = 23.0
+    w_pag = 23.0
+    w_sal = 23.0
     rem_w = max(40.0, usable_w - (w_desc + w_mon + w_tot + w_pag + w_sal))
     n_sem_cols = max(1, len(cols_pago))
     w_sem = round(rem_w / n_sem_cols, 2)
     w_desc = round(usable_w - (w_mon + w_tot + w_pag + w_sal + w_sem * n_sem_cols), 2)
 
-    font_size_tbl = 7.0 if n_sem_cols <= 8 else (6.0 if n_sem_cols <= 12 else 5.2)
+    font_size_tbl = 7.4 if n_sem_cols <= 8 else (6.3 if n_sem_cols <= 12 else 5.3)
 
-    # 1. Banner superior con Color de Marca y Logo del Estudio
+    def _draw_logo_box(x: float, y: float, w: float, h: float):
+        pdf.set_fill_color(255, 255, 255)
+        pdf.set_draw_color(208, 201, 189)
+        pdf.rect(x, y, w, h, style="DF")
+        if logo_png:
+            try:
+                if logo_dims and logo_dims[0] > 0 and logo_dims[1] > 0:
+                    ratio = min((w - 2.4) / float(logo_dims[0]), (h - 2.0) / float(logo_dims[1]))
+                    draw_w = float(logo_dims[0]) * ratio
+                    draw_h = float(logo_dims[1]) * ratio
+                else:
+                    draw_h = h - 2.4
+                    draw_w = min(w - 2.4, draw_h * 2.0)
+                img_x = x + (w - draw_w) / 2.0
+                img_y = y + (h - draw_h) / 2.0
+                pdf.image(io.BytesIO(logo_png), x=img_x, y=img_y, w=draw_w, h=draw_h)
+                return
+            except Exception:
+                pass
+        if nom_estudio:
+            pdf.set_font("Helvetica", "B", 7.5)
+            pdf.set_text_color(b_r, b_g, b_b)
+            pdf.set_xy(x, y + (h - 4.0) / 2.0)
+            pdf.cell(w, 4.0, safe_pdf_str(nom_estudio.upper())[:12], align="C")
+
+    # 1. Encabezado limpio estilo Presupuesto (Logo izquierda sobre fondo BLANCO + Proyecto/Fecha + Cliente/TC)
+    y_top = 10.0
+    _draw_logo_box(margin_x, y_top, w_logo, 15.0)
+
+    x_meta = margin_x + w_logo
+    w_lbl_meta = 24.0
+    w_right_meta = w_pag + w_sal
+    w_val_meta = usable_w - w_logo - w_lbl_meta - w_right_meta
+
+    pdf.set_draw_color(208, 201, 189)
+    # Fila Proyecto + Fecha
+    pdf.set_xy(x_meta, y_top)
+    pdf.set_fill_color(239, 236, 230)
+    pdf.set_text_color(38, 35, 32)
+    pdf.set_font("Helvetica", "B", 8.5)
+    pdf.cell(w_lbl_meta, 6.2, safe_pdf_str("Proyecto:"), border=1, align="L", fill=True)
+    pdf.set_fill_color(255, 255, 255)
+    pdf.cell(w_val_meta, 6.2, safe_pdf_str(proy_name)[:85], border=1, align="L", fill=True)
+    pdf.set_font("Helvetica", "B", 8.0)
+    pdf.cell(w_right_meta, 6.2, safe_pdf_str(fecha_hoy), border=1, align="C", fill=True)
+
+    # Fila Cliente + TC (tras espacio 2.6mm exacto como Presupuesto)
+    y_cli = y_top + 8.8
+    pdf.set_xy(x_meta, y_cli)
+    pdf.set_fill_color(239, 236, 230)
+    pdf.set_font("Helvetica", "B", 8.5)
+    pdf.cell(w_lbl_meta, 6.2, safe_pdf_str("Cliente:"), border=1, align="L", fill=True)
+    pdf.set_fill_color(255, 255, 255)
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.cell(w_val_meta, 6.2, safe_pdf_str(cliente)[:85], border=1, align="L", fill=True)
+    pdf.set_fill_color(239, 236, 230)
+    pdf.set_font("Helvetica", "B", 8.0)
+    pdf.cell(w_pag, 6.2, safe_pdf_str("TC:"), border=1, align="R", fill=True)
+    pdf.set_fill_color(255, 255, 255)
+    pdf.cell(w_sal, 6.2, f"{tc:.2f}", border=1, align="C", fill=True)
+
+    pdf.set_xy(margin_x, y_top + 15.0)
+
+    # 2. Encabezado de columnas con Color de Marca y bordes suaves (#D0C9BD)
     pdf.set_fill_color(b_r, b_g, b_b)
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_draw_color(d_r, d_g, d_b)
-    pdf.set_font("Helvetica", "B", 11)
-    est_tag = f"  [{safe_pdf_str(nom_estudio.upper())}]" if nom_estudio else ""
-    pdf.cell(usable_w, 7, f"  Proyecto: {safe_pdf_str(proy_name)}{est_tag}", border="LTR", fill=True, new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 9)
-    cli_txt = safe_pdf_str(cliente) if cliente else "Sin cliente asignado"
-    pdf.cell(usable_w, 6, f"  Cliente: {cli_txt}     |     TC: S/ {tc:.2f}", border="LBR", fill=True, new_x="LMARGIN", new_y="NEXT")
-
-    if logo_png:
-        try:
-            pdf.set_fill_color(38, 35, 32)
-            pdf.rect(8 + usable_w - 36, 8.5, 35, 12, style="F")
-            pdf.image(io.BytesIO(logo_png), x=8 + usable_w - 34, y=9.5, h=10)
-        except Exception:
-            pass
-
-    pdf.ln(1.5)
-
-    # 2. Encabezado de columnas con Color de Marca
-    pdf.set_fill_color(b_r, b_g, b_b)
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_draw_color(38, 35, 32)
+    pdf.set_text_color(*txt_on_brand)
+    pdf.set_draw_color(208, 201, 189)
     pdf.set_font("Helvetica", "B", font_size_tbl)
 
     has_any_pp = len(cols_por_pagar) > 0
-    hdr_h = 6.5
+    hdr_h = 8.0
 
-    pdf.cell(w_desc, hdr_h, safe_pdf_str("Descripción"), border=1, align="L", fill=True)
+    pdf.cell(w_desc, hdr_h, safe_pdf_str("  Descripción"), border=1, align="L", fill=True)
     pdf.cell(w_mon, hdr_h, safe_pdf_str("Moneda"), border=1, align="C", fill=True)
     pdf.cell(w_tot, hdr_h, safe_pdf_str("TOTAL"), border=1, align="C", fill=True)
     for c_name in cols_pago:
-        lbl_exp = etiqueta_export_columna_pago(c_name).upper()
+        lbl_exp = etiqueta_export_columna_pago(c_name)
         pdf.cell(w_sem, hdr_h, safe_pdf_str(lbl_exp), border=1, align="C", fill=True)
     pdf.cell(w_pag, hdr_h, safe_pdf_str("PAGADO"), border=1, align="C", fill=True)
     pdf.cell(w_sal, hdr_h, safe_pdf_str("SALDO"), border=1, align="C", fill=True, new_x="LMARGIN", new_y="NEXT")
 
     if has_any_pp:
-        pdf.set_font("Helvetica", "B", max(5.0, font_size_tbl - 0.5))
-        pdf.cell(w_desc, 4.5, "", border=1, align="L", fill=True)
-        pdf.cell(w_mon, 4.5, "", border=1, align="C", fill=True)
-        pdf.cell(w_tot, 4.5, "", border=1, align="C", fill=True)
+        pdf.set_fill_color(s_r, s_g, s_b)
+        pdf.set_text_color(b_r, b_g, b_b)
+        pdf.set_font("Helvetica", "B", max(5.2, font_size_tbl - 0.5))
+        pdf.cell(w_desc, 4.8, "", border=1, align="L", fill=True)
+        pdf.cell(w_mon, 4.8, "", border=1, align="C", fill=True)
+        pdf.cell(w_tot, 4.8, "", border=1, align="C", fill=True)
         for c_name in cols_pago:
             txt_pp = "Por Pagar" if c_name in cols_por_pagar else ""
-            pdf.cell(w_sem, 4.5, safe_pdf_str(txt_pp), border=1, align="C", fill=True)
-        pdf.cell(w_pag, 4.5, "", border=1, align="C", fill=True)
-        pdf.cell(w_sal, 4.5, "", border=1, align="C", fill=True, new_x="LMARGIN", new_y="NEXT")
+            pdf.cell(w_sem, 4.8, safe_pdf_str(txt_pp), border=1, align="C", fill=True)
+        pdf.cell(w_pag, 4.8, "", border=1, align="C", fill=True)
+        pdf.cell(w_sal, 4.8, "", border=1, align="C", fill=True, new_x="LMARGIN", new_y="NEXT")
 
-    # 3. Fila TRABAJOS CONTRATISTAS
-    pdf.set_fill_color(255, 255, 255)
+    # 3. Fila TRABAJOS CONTRATISTAS (tinta suave del Estudio como las Partidas del Presupuesto)
+    pdf.set_fill_color(s_r, s_g, s_b)
     pdf.set_text_color(38, 35, 32)
-    pdf.set_font("Helvetica", "BU", font_size_tbl)
-    pdf.cell(w_desc, 5.5, safe_pdf_str("TRABAJOS CONTRATISTAS"), border=1, align="L", fill=True)
+    pdf.set_font("Helvetica", "B", font_size_tbl)
+    pdf.cell(w_desc, 6.0, safe_pdf_str("  TRABAJOS CONTRATISTAS"), border=1, align="L", fill=True)
     pdf.set_font("Helvetica", "", font_size_tbl)
-    pdf.cell(w_mon, 5.5, "", border=1, fill=True)
-    pdf.cell(w_tot, 5.5, "", border=1, fill=True)
+    pdf.cell(w_mon, 6.0, "", border=1, fill=True)
+    pdf.cell(w_tot, 6.0, "", border=1, fill=True)
     for _ in cols_pago:
-        pdf.cell(w_sem, 5.5, "", border=1, fill=True)
-    pdf.cell(w_pag, 5.5, "", border=1, fill=True)
-    pdf.cell(w_sal, 5.5, "", border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(w_sem, 6.0, "", border=1, fill=True)
+    pdf.cell(w_pag, 6.0, "", border=1, fill=True)
+    pdf.cell(w_sal, 6.0, "", border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
 
     def _fmt_pdf_money(val: float, pref: str = "S/ ", blank_zero: bool = False) -> str:
         v = float(val or 0.0)
@@ -7925,86 +8048,100 @@ def exportar_cuadro_pagos_semanales_pdf(
             return ""
         return f"{pref}{v:,.2f}"
 
-    def _draw_data_row(desc_txt: str, fila_d: dict):
+    def _draw_data_row(desc_txt: str, fila_d: dict, bold_desc: bool = False):
         mon_s = safe_str(fila_d.get("Moneda", "Soles"))
         es_u = "dólar" in mon_s.lower() or "dolar" in mon_s.lower()
         pref = "$ " if es_u else "S/ "
-        row_h = 5.5
+        row_h = 6.0
 
+        pdf.set_draw_color(208, 201, 189)
         pdf.set_fill_color(255, 255, 255)
         pdf.set_text_color(38, 35, 32)
+        pdf.set_font("Helvetica", "B" if bold_desc else "", font_size_tbl)
+        pdf.cell(w_desc, row_h, safe_pdf_str(f"  {desc_txt}")[:42], border=1, align="L", fill=True)
         pdf.set_font("Helvetica", "", font_size_tbl)
-        pdf.cell(w_desc, row_h, safe_pdf_str(desc_txt)[:38], border=1, align="L", fill=True)
         pdf.cell(w_mon, row_h, safe_pdf_str(mon_s), border=1, align="C", fill=True)
-        pdf.cell(w_tot, row_h, safe_pdf_str(_fmt_pdf_money(fila_d.get("TOTAL", 0.0), pref, False)), border=1, align="R", fill=True)
+        pdf.cell(w_tot, row_h, safe_pdf_str(f"{_fmt_pdf_money(fila_d.get('TOTAL', 0.0), pref, False)} "), border=1, align="R", fill=True)
 
         for c_name in cols_pago:
             v_c = safe_float(fila_d.get(c_name, 0.0), 0.0)
             txt_c = _fmt_pdf_money(v_c, pref, blank_zero=True)
             if txt_c and c_name not in cols_por_pagar:
-                pdf.set_text_color(217, 43, 43)  # Rojo para pagos realizados de semanas pasadas
+                pdf.set_text_color(205, 45, 45)  # Rojo para pagos realizados
             else:
                 pdf.set_text_color(38, 35, 32)
-            pdf.cell(w_sem, row_h, safe_pdf_str(txt_c), border=1, align="R", fill=True)
+            pdf.cell(w_sem, row_h, safe_pdf_str(f"{txt_c} " if txt_c else ""), border=1, align="R", fill=True)
 
         pdf.set_text_color(38, 35, 32)
-        pdf.cell(w_pag, row_h, safe_pdf_str(_fmt_pdf_money(fila_d.get("PAGADO", 0.0), pref, False)), border=1, align="R", fill=True)
-        pdf.cell(w_sal, row_h, safe_pdf_str(_fmt_pdf_money(fila_d.get("SALDO", 0.0), pref, False)), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(w_pag, row_h, safe_pdf_str(f"{_fmt_pdf_money(fila_d.get('PAGADO', 0.0), pref, False)} "), border=1, align="R", fill=True)
+        pdf.cell(w_sal, row_h, safe_pdf_str(f"{_fmt_pdf_money(fila_d.get('SALDO', 0.0), pref, False)} "), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
 
     for f_c in res["filas_contratistas"]:
         part_s = safe_str(f_c.get("Partida", "")).strip()
         desc_s = safe_str(f_c.get("Descripcion", "")).strip()
         lbl_r = f"{part_s} - {desc_s}" if (part_s and desc_s and part_s.upper() not in desc_s.upper()) else (desc_s or part_s)
-        _draw_data_row(lbl_r, f_c)
+        _draw_data_row(lbl_r, f_c, bold_desc=False)
 
-    # 4. Fila SUB TOTAL en Color de Marca
+    # 4. Fila SUB TOTAL en gris piedra cálido (#EFECE6), igual a SUB TOTAL (Casco) del Presupuesto
     sub_d = res["sub_total"]
-    pdf.set_fill_color(b_r, b_g, b_b)
-    pdf.set_text_color(255, 255, 255)
+    pdf.set_draw_color(208, 201, 189)
+    pdf.set_fill_color(239, 236, 230)
+    pdf.set_text_color(38, 35, 32)
     pdf.set_font("Helvetica", "B", font_size_tbl)
-    pdf.cell(w_desc, 6.0, safe_pdf_str("SUB TOTAL"), border=1, align="C", fill=True)
-    pdf.cell(w_mon, 6.0, "Soles", border=1, align="C", fill=True)
-    pdf.cell(w_tot, 6.0, safe_pdf_str(_fmt_pdf_money(sub_d.get("TOTAL", 0.0), "S/ ", False)), border=1, align="R", fill=True)
+    pdf.cell(w_desc, 6.2, safe_pdf_str("  SUB TOTAL"), border=1, align="L", fill=True)
+    pdf.cell(w_mon, 6.2, "Soles", border=1, align="C", fill=True)
+    pdf.cell(w_tot, 6.2, safe_pdf_str(f"{_fmt_pdf_money(sub_d.get('TOTAL', 0.0), 'S/ ', False)} "), border=1, align="R", fill=True)
     for c_name in cols_pago:
-        pdf.cell(w_sem, 6.0, safe_pdf_str(_fmt_pdf_money(sub_d.get(c_name, 0.0), "S/ ", False)), border=1, align="R", fill=True)
-    pdf.cell(w_pag, 6.0, safe_pdf_str(_fmt_pdf_money(sub_d.get("PAGADO", 0.0), "S/ ", False)), border=1, align="R", fill=True)
-    pdf.cell(w_sal, 6.0, safe_pdf_str(_fmt_pdf_money(sub_d.get("SALDO", 0.0), "S/ ", False)), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(w_sem, 6.2, safe_pdf_str(f"{_fmt_pdf_money(sub_d.get(c_name, 0.0), 'S/ ', False)} "), border=1, align="R", fill=True)
+    pdf.cell(w_pag, 6.2, safe_pdf_str(f"{_fmt_pdf_money(sub_d.get('PAGADO', 0.0), 'S/ ', False)} "), border=1, align="R", fill=True)
+    pdf.cell(w_sal, 6.2, safe_pdf_str(f"{_fmt_pdf_money(sub_d.get('SALDO', 0.0), 'S/ ', False)} "), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
 
-    # 5. Gestión y supervisión & Gastos Generales
-    _draw_data_row("Gestión y supervisión de obras", res["fila_gestion"])
-    _draw_data_row("Gastos Generales", res["fila_gg"])
+    # 5. Gestión y supervisión & Gastos Generales (igual al Presupuesto: blanco + etiqueta negrita)
+    _draw_data_row("Gestión y supervisión de obras", res["fila_gestion"], bold_desc=True)
+    _draw_data_row("Gastos Generales", res["fila_gg"], bold_desc=True)
 
-    # 6. Filas TOTAL (Soles y Dólares) en Color de Marca con PAGADO en amarillo
-    for lbl_tot, mon_tot, pref_tot, d_tot in [
-        ("TOTAL", "Soles", "S/ ", res["total_soles"]),
-        ("TOTAL (USD)", "Dólares", "$ ", res["total_dolares"]),
-    ]:
-        pdf.set_fill_color(b_r, b_g, b_b)
-        pdf.set_text_color(255, 255, 255)
-        pdf.set_font("Helvetica", "B", font_size_tbl)
-        pdf.cell(w_desc, 6.0, safe_pdf_str(lbl_tot), border=1, align="C", fill=True)
-        pdf.cell(w_mon, 6.0, safe_pdf_str(mon_tot), border=1, align="C", fill=True)
-        pdf.cell(w_tot, 6.0, safe_pdf_str(_fmt_pdf_money(d_tot.get("TOTAL", 0.0), pref_tot, False)), border=1, align="R", fill=True)
+    # 6. Bloque de Cierre idéntico al Presupuesto: Logo izquierda en blanco + TOTAL (Color de Marca) + Dólares (Tinta suave)
+    y_tot = pdf.get_y()
+    h_tot = 6.8
+    _draw_logo_box(margin_x, y_tot, w_logo, h_tot * 2.0)
+    w_desc_tot = max(18.0, w_desc - w_logo)
+
+    for idx_t_row, (lbl_tot, mon_tot, pref_tot, d_tot, row_fill, row_txt) in enumerate([
+        ("  TOTAL", "Soles", "S/ ", res["total_soles"], (b_r, b_g, b_b), txt_on_brand),
+        ("", "Dólares", "$ ", res["total_dolares"], (s_r, s_g, s_b), (38, 35, 32)),
+    ]):
+        pdf.set_xy(x_meta, y_tot + idx_t_row * h_tot)
+        pdf.set_draw_color(208, 201, 189)
+        pdf.set_fill_color(*row_fill)
+        pdf.set_text_color(*row_txt)
+        pdf.set_font("Helvetica", "B", font_size_tbl + 0.3)
+        pdf.cell(w_desc_tot, h_tot, safe_pdf_str(lbl_tot), border=1, align="L", fill=True)
+        pdf.cell(w_mon, h_tot, safe_pdf_str(mon_tot), border=1, align="C", fill=True)
+        pdf.cell(w_tot, h_tot, safe_pdf_str(f"{_fmt_pdf_money(d_tot.get('TOTAL', 0.0), pref_tot, False)} "), border=1, align="R", fill=True)
         for c_name in cols_pago:
-            pdf.cell(w_sem, 6.0, safe_pdf_str(_fmt_pdf_money(d_tot.get(c_name, 0.0), pref_tot, False)), border=1, align="R", fill=True)
-        # PAGADO en amarillo
-        pdf.set_fill_color(255, 224, 102)
+            pdf.cell(w_sem, h_tot, safe_pdf_str(f"{_fmt_pdf_money(d_tot.get(c_name, 0.0), pref_tot, False)} "), border=1, align="R", fill=True)
+        # PAGADO en tono amarillo cálido suave (#FEF3C7)
+        pdf.set_fill_color(254, 243, 199)
         pdf.set_text_color(38, 35, 32)
-        pdf.cell(w_pag, 6.0, safe_pdf_str(_fmt_pdf_money(d_tot.get("PAGADO", 0.0), pref_tot, False)), border=1, align="R", fill=True)
-        # SALDO en Color de Marca
-        pdf.set_fill_color(b_r, b_g, b_b)
-        pdf.set_text_color(255, 255, 255)
-        pdf.cell(w_sal, 6.0, safe_pdf_str(_fmt_pdf_money(d_tot.get("SALDO", 0.0), pref_tot, False)), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(w_pag, h_tot, safe_pdf_str(f"{_fmt_pdf_money(d_tot.get('PAGADO', 0.0), pref_tot, False)} "), border=1, align="R", fill=True)
+        # SALDO con el fondo de la fila
+        pdf.set_fill_color(*row_fill)
+        pdf.set_text_color(*row_txt)
+        pdf.cell(w_sal, h_tot, safe_pdf_str(f"{_fmt_pdf_money(d_tot.get('SALDO', 0.0), pref_tot, False)} "), border=1, align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_xy(margin_x, y_tot + h_tot * 2.0)
 
     _agregar_resumen_pagos_semanal_pdf(
         pdf=pdf,
         data_cuadro=data_cuadro,
         brand_rgb=(b_r, b_g, b_b),
         dark_rgb=(d_r, d_g, d_b),
+        soft_rgb=(s_r, s_g, s_b),
+        txt_on_brand=txt_on_brand,
+        margin_x=margin_x,
     )
 
     return bytes(pdf.output())
-
 
 def parsear_cuadro_pagos_semanales(file_or_df, tc_default: float = 3.60) -> dict:
     """

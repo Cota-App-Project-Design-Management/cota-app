@@ -53,7 +53,12 @@ try:
         importlib.reload(cota.ui.components)
 except Exception:
     pass
+from cota.gastos_generales import (
+    calcular_total_gastos_gg,
+    obtener_mapa_gastos_gg_por_proyecto,
+)
 from cota.ui.components import render_chat_notas_proyecto, render_metric_card, render_metric_row
+from cota.ui.gastos_generales import render_modulo_gastos_generales
 from cota.utils import (
     analizar_tareas_proyecto,
     calcular_rating,
@@ -95,10 +100,11 @@ def render_main_view(conn, sheet_url, nube_ok, lista_socios):
         lista_socios = socios_cat
 
     # Tabs principales
-    t_proy, t_con, t_fin, t_ope, t_cal, t_arc = st.tabs([
+    t_proy, t_con, t_fin, t_gg, t_ope, t_cal, t_arc = st.tabs([
         "PROYECTOS",
         "BASE DE DATOS",
         "FINANZAS",
+        "GASTOS GENERALES",
         "CONTROL OPERATIVO",
         "CALENDARIO",
         "ARCHIVO"
@@ -111,7 +117,15 @@ def render_main_view(conn, sheet_url, nube_ok, lista_socios):
         _render_tab_contratistas(fecha_hoy, df_hoy)
 
     with t_fin:
-        _render_tab_finanzas_estudio(fecha_hoy)
+        _render_tab_finanzas_estudio(fecha_hoy, lista_socios=lista_socios)
+
+    with t_gg:
+        render_modulo_gastos_generales(
+            lista_socios=lista_socios,
+            fecha_hoy=fecha_hoy,
+            key_prefix="gg_tab",
+            mostrar_volver_finanzas=False,
+        )
 
     with t_ope:
         _render_tab_operativo_diario(lista_socios, fecha_hoy, conn, sheet_url, nube_ok)
@@ -235,7 +249,7 @@ def _render_tab_portafolio(exist_divs, exist_ubis, lista_socios, fecha_hoy):
     gastado_gg = 0.0
     if 'gg_log' in st.session_state and not st.session_state.gg_log.empty and 'Proyecto' in st.session_state.gg_log.columns:
         df_gg_k = st.session_state.gg_log[st.session_state.gg_log['Proyecto'].isin(nombres_kpi)]
-        gastado_gg = pd.to_numeric(df_gg_k.get('Monto', 0), errors='coerce').sum()
+        gastado_gg = calcular_total_gastos_gg(df_gg_k)
     tot_ejecutado = gastado_pagos + gastado_gg
 
     # 1.B Avance Operativo de Tareas (completadas / totales)
@@ -961,7 +975,7 @@ def calcular_datos_finanzas_estudio(
 
     cob_map = _mapa_sumas_por_proyecto(df_cob, "Monto_Cobrado")
     pag_map = _mapa_sumas_por_proyecto(df_pag, "Monto")
-    gg_map = _mapa_sumas_por_proyecto(df_gg, "Monto")
+    gg_map = obtener_mapa_gastos_gg_por_proyecto(df_gg)
     mat_map = _mapa_sumas_por_proyecto(df_mat, "Costo_Real")
 
     ing_util_map: dict[str, float] = {}
@@ -1255,7 +1269,7 @@ def _render_finanzas_chart_y_resumen(fin_data: dict, kpis_sel: list[str], vista_
     st.dataframe(pd.DataFrame(rows_anual_disp), use_container_width=True, hide_index=True)
 
 
-def _render_tab_finanzas_estudio(fecha_hoy):
+def _render_tab_finanzas_estudio(fecha_hoy, lista_socios=None):
     """Consolidado de finanzas anuales y por proyecto: ventas, utilidades, caja chica y cobros."""
     if "fin_incluir_archivados" not in st.session_state:
         st.session_state["fin_incluir_archivados"] = False
@@ -1331,37 +1345,14 @@ def _render_tab_finanzas_estudio(fecha_hoy):
     )
     kg_all = fin_base["kpis_globales"]
 
-    # Sub-módulo de Manejo de Caja Chica y Gastos Generales (Punto 1.3)
+    # Sub-módulo de Manejo de Caja Chica y Gastos Generales
     if st.session_state.get("modulo_caja_chica_abierto", False):
-        col_back_cc, col_tit_cc = st.columns([2.2, 7.8])
-        with col_back_cc:
-            if st.button("⬅ VOLVER A FINANZAS", key="btn_volver_finanzas", use_container_width=True):
-                st.session_state.modulo_caja_chica_abierto = False
-                st.rerun()
-        with col_tit_cc:
-            st.markdown("### 💼 MÓDULO DE MANEJO DE CAJA CHICA Y GASTOS GENERALES")
-
-        st.markdown(
-            "<div style='background:#FAF8F5; border:2px dashed #C85A32; border-radius:12px; padding:24px; text-align:center; margin:14px 0 20px 0;'>"
-            "<span style='font-family:monospace; font-size:12px; font-weight:700; color:#C85A32; background:rgba(200,90,50,0.12); padding:4px 10px; border-radius:6px; border:1px solid #C85A32;'>🚀 PRÓXIMAMENTE</span>"
-            "<h3 style='color:#262320; margin:12px 0 6px 0;'>Módulo de Manejo de Caja Chica y Gastos Generales</h3>"
-            "<p style='color:#6E665E; font-size:14px; max-width:680px; margin:0 auto;'>"
-            "Aquí podrás gestionar reposiciones de fondo fijo, rendiciones por proyecto, gastos generales de oficina y aprobaciones de caja chica. "
-            "<b>Disponible muy pronto en la siguiente iteración.</b></p>"
-            "</div>",
-            unsafe_allow_html=True,
+        render_modulo_gastos_generales(
+            lista_socios=lista_socios,
+            fecha_hoy=fecha_hoy,
+            key_prefix="gg_fin",
+            mostrar_volver_finanzas=True,
         )
-
-        render_metric_row([
-            {"title": "Presupuesto Caja Chica", "value": format_currency(kg_all["tot_caja_ppto"]), "subtitle": "Fondo total asignado a proyectos"},
-            {"title": "Caja Chica Ejecutada", "value": format_currency(kg_all["tot_caja_gastada"]), "subtitle": f"{kg_all['pct_caja']:.1f}% del presupuesto ejecutado", "border_color": "#C85A32", "text_color": "#C85A32"},
-            {"title": "Saldo Disponible Caja", "value": format_currency(kg_all["saldo_caja"]), "subtitle": "Presupuesto restante por ejecutar", "border_color": "#4A7C59" if kg_all["saldo_caja"] >= 0 else "#C93B2B", "text_color": "#4A7C59" if kg_all["saldo_caja"] >= 0 else "#C93B2B"},
-            {"title": "Gastos Generales Cobrados", "value": format_currency(kg_all["gg_cobrados"]), "subtitle": "Caja Venti · Pagos GG e ingresos", "border_color": "#4A7C59", "text_color": "#4A7C59"},
-        ])
-
-        if not df_gg.empty:
-            st.markdown("#### 📋 Vista Previa de Movimientos de Caja Chica Registrados")
-            st.dataframe(df_gg, use_container_width=True, hide_index=True)
         return
 
     st.markdown("### 📊 FINANZAS")

@@ -1397,7 +1397,7 @@ def test_etiquetas_y_exportacion_cuadro_pagos_arcilla_y_rojo():
 
     # Verificar color arcilla Cota (C85A32) en encabezado (B4), SUB TOTAL (B8) y TOTAL (B11)
     assert "C85A32" in ws["B4"].fill.start_color.rgb
-    assert "C85A32" in ws["B8"].fill.start_color.rgb
+    assert "EFECE6" in ws["B8"].fill.start_color.rgb
     assert "C85A32" in ws["B11"].fill.start_color.rgb
 
     # Verificar pago realizado en rojo (D92B2B) en SEMANA 1 (F7) y Por Pagar en negro (262320) en SEMANA 2 (G7)
@@ -1819,7 +1819,7 @@ def test_marca_estudio_color_y_logo_por_branch():
         ws_pagos = wb_pagos["Control de Pagos"]
         assert ws_pagos["B1"].value == "Proyecto:"
         assert ws_pagos["C1"].value == "Proy Marca"
-        assert ws_pagos["B1"].fill.start_color.rgb.endswith("1E3A5F")
+        assert ws_pagos["B4"].fill.start_color.rgb.endswith("1E3A5F")
         assert len(ws_pagos._images) >= 1
         assert ws_pagos["D7"].number_format == '"S/ "#,##0.00'
 
@@ -3531,6 +3531,89 @@ def test_multiples_presupuestos_por_proyecto_en_ventanas():
     assert "establecer_aprobado_presupuesto_proyecto" in vp_code
     assert "renombrar_presupuesto_proyecto" in vp_code
     assert "eliminar_presupuesto_proyecto" in vp_code
+
+
+def test_observaciones_permite_mas_de_3_registros():
+    """
+    Verifica que 08. Observaciones (pendientes_entrega) permite registrar, editar y eliminar
+    más de 3 observaciones sin límite, incluso cuando existen observaciones de otros proyectos
+    (índices no basados en cero) y al insertar filas directamente desde st.data_editor.
+    """
+    import datetime
+    import pandas as pd
+    import streamlit as st
+    from cota.db import COLS_PUNCH, on_table_edit
+
+    proy = "Test_Obs_Multi"
+    # Incluir 2 filas de otro proyecto primero para forzar índices no-0-based al filtrar
+    st.session_state["pendientes_entrega"] = pd.DataFrame([
+        {
+            "ID": "PUN_OTRO_1", "Proyecto": "Otro_Proyecto", "Ambiente": "Sala / Estar",
+            "Elemento": "Pintura", "Descripcion": "Retoque muro", "Responsable": "Juan",
+            "Prioridad": "Media", "Estado": "🔴 Pendiente", "Fecha_Deteccion": "14/12/2026",
+            "Fecha_Solucion": "", "Notas": "",
+        },
+        {
+            "ID": "PUN_1", "Proyecto": proy, "Ambiente": "Cocina",
+            "Elemento": "Carpintería", "Descripcion": "Manchas arriba de Horno", "Responsable": "Augusto",
+            "Prioridad": "Media", "Estado": "🔴 Pendiente", "Fecha_Deteccion": "14/12/2026",
+            "Fecha_Solucion": "", "Notas": "",
+        },
+        {
+            "ID": "PUN_2", "Proyecto": proy, "Ambiente": "Cocina",
+            "Elemento": "Carpintería", "Descripcion": "Borde no siliconeado", "Responsable": "Augusto",
+            "Prioridad": "Media", "Estado": "🔴 Pendiente", "Fecha_Deteccion": "14/12/2026",
+            "Fecha_Solucion": "", "Notas": "",
+        },
+        {
+            "ID": "PUN_3", "Proyecto": proy, "Ambiente": "Cocina",
+            "Elemento": "Carpintería", "Descripcion": "Tapas tornillos", "Responsable": "Augusto",
+            "Prioridad": "Media", "Estado": "🔴 Pendiente", "Fecha_Deteccion": "14/12/2026",
+            "Fecha_Solucion": "", "Notas": "",
+        },
+    ], columns=COLS_PUNCH)
+
+    base_k = f"base_df_punch_{proy}"
+    w_k = f"ed_punch_{proy}_0"
+
+    # Simular base_df con índices originales no-0-based [1, 2, 3]
+    df_proy = st.session_state["pendientes_entrega"][st.session_state["pendientes_entrega"]["Proyecto"] == proy].copy()
+    st.session_state[base_k] = df_proy[['ID', 'Ambiente', 'Elemento', 'Descripcion', 'Responsable', 'Prioridad', 'Estado', 'Fecha_Deteccion', 'Fecha_Solucion', 'Notas']].copy()
+
+    # Agregar 4ta y 5ta observación desde data_editor
+    st.session_state[w_k] = {
+        "edited_rows": {0: {"Notas": "Revisado"}},
+        "added_rows": [
+            {"Ambiente": "Cocina", "Elemento": "Carpintería", "Descripcion": "Observación 4"},
+            {"Ambiente": "Cocina", "Elemento": "Iluminación", "Descripcion": "Observación 5"},
+        ],
+        "deleted_rows": [],
+    }
+    on_table_edit(
+        base_k,
+        w_k,
+        "pendientes_entrega",
+        ["Proyecto"],
+        [proy],
+        ["Fecha_Deteccion", "Fecha_Solucion"],
+        ["Ambiente", "Elemento", "Descripcion", "Responsable", "Prioridad", "Estado", "Notas"],
+        None,
+        None,
+        "ID",
+    )
+
+    df_res = st.session_state["pendientes_entrega"]
+    df_res_p = df_res[df_res["Proyecto"] == proy].reset_index(drop=True)
+    assert len(df_res_p) == 5
+    assert df_res_p.loc[0, "Notas"] == "Revisado"
+    assert df_res_p.loc[3, "Descripcion"] == "Observación 4"
+    assert df_res_p.loc[4, "Descripcion"] == "Observación 5"
+    # Defaults aplicados automáticamente a nuevas observaciones inline
+    assert df_res_p.loc[3, "Estado"] == "🔴 Pendiente"
+    assert df_res_p.loc[3, "Prioridad"] == "Media"
+    assert isinstance(df_res_p.loc[3, "Fecha_Deteccion"], datetime.date)
+    # No se alteró el otro proyecto
+    assert len(df_res[df_res["Proyecto"] == "Otro_Proyecto"]) == 1
 
 def test_pagos_gestion_y_gg_directo_caja_venti():
     import datetime

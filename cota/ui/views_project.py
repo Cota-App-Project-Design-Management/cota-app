@@ -34,6 +34,7 @@ from cota.db import (
     COLS_COBROS,
     COLS_ENTREGABLES,
     COLS_FASES,
+    COLS_GG,
     COLS_PAGOS,
     COLS_PUNCH,
     agregar_pendiente_operativo,
@@ -59,6 +60,7 @@ from cota.db import (
 )
 import importlib
 import cota.cotizacion
+import cota.gastos_generales
 import cota.pdf
 try:
     if (
@@ -84,6 +86,16 @@ try:
         importlib.reload(cota.pdf)
 except Exception:
     pass
+from cota.gastos_generales import (
+    ESTADOS_PAGADO_GG,
+    TIPO_GASTO,
+    TIPO_INGRESO,
+    calcular_total_gastos_gg,
+    crear_movimiento_gg,
+    format_monto_signado,
+    monto_signado_gg,
+    normalizar_df_gg,
+)
 from cota.cotizacion import (
     agregar_partida_presupuesto,
     agregar_tarea_presupuesto,
@@ -311,9 +323,9 @@ def _render_tab_resumen(proy_name, proy_data):
     df_pinfo_p = st.session_state.p_info[st.session_state.p_info['Proyecto'] == proy_name] if 'p_info' in st.session_state else pd.DataFrame()
     total_casco_pactado = pd.to_numeric(df_pinfo_p['Monto_Pactado'], errors='coerce').sum() if not df_pinfo_p.empty else 0.0
 
-    # Caja chica gastada
-    df_gg_p = st.session_state.gg_log[st.session_state.gg_log['Proyecto'] == proy_name]
-    caja_gastada = pd.to_numeric(df_gg_p['Monto'], errors='coerce').sum() if not df_gg_p.empty else 0.0
+    # Caja chica gastada (solo gastos reales pagados)
+    df_gg_p = st.session_state.gg_log[st.session_state.gg_log['Proyecto'] == proy_name] if 'gg_log' in st.session_state and not st.session_state.gg_log.empty else pd.DataFrame()
+    caja_gastada = calcular_total_gastos_gg(df_gg_p)
     caja_restante = gg_ppto - caja_gastada
 
     # Cobros al cliente
@@ -6559,29 +6571,59 @@ def _render_tab_finanzas(proy_name, proy_data):
         )
     )
 
-    # Caja Chica de Obra
+    # Caja Chica de Obra (sincronizada con el módulo de Gastos Generales)
     st.divider()
     st.markdown("#### CAJA CHICA Y GASTOS OPERATIVOS DEL PROYECTO")
-    df_gg_p = st.session_state.gg_log[st.session_state.gg_log['Proyecto'] == proy_name].copy()
+    df_gg_all_p = normalizar_df_gg(st.session_state.get('gg_log'))
+    df_gg_p = df_gg_all_p[df_gg_all_p['Proyecto'] == proy_name].copy()
+
+    socios_gg_p = obtener_catalogo_estudio("socios")
+    socio_def_p = safe_str(st.session_state.get("socio_activo", "")).strip() or safe_str(proy_data.get('Encargado', '')).strip()
+    if socio_def_p and socio_def_p not in socios_gg_p:
+        socios_gg_p = [socio_def_p] + socios_gg_p
+    if not socios_gg_p:
+        socios_gg_p = ["Socio 1"]
 
     with st.form(f"form_gg_quick_{proy_name}", clear_on_submit=True):
-        cg1, cg2, cg3 = st.columns([5, 2, 2])
-        n_conc = cg1.text_input("Concepto de Gasto")
-        n_monto_gg = cg2.number_input("Monto (S/)", value=0.0)
-        if cg3.form_submit_button("REGISTRAR GASTO") and n_conc and n_monto_gg > 0:
-            n_row = pd.DataFrame([{
-                'Proyecto': proy_name,
-                'Fecha': datetime.date.today().strftime("%d/%m/%Y"),
-                'Responsable': proy_data.get('Encargado', ''),
-                'Concepto': n_conc,
-                'Monto': n_monto_gg
-            }])
-            st.session_state.gg_log = pd.concat([st.session_state.gg_log, n_row], ignore_index=True)
+        cg1, cg2, cg3, cg4, cg5, cg6 = st.columns([2.0, 3.2, 1.5, 1.2, 1.6, 1.7])
+        n_socio_gg = cg1.selectbox(
+            "Socio",
+            options=socios_gg_p,
+            index=socios_gg_p.index(socio_def_p) if socio_def_p in socios_gg_p else 0,
+        )
+        n_conc = cg2.text_input("Producto / Servicio")
+        n_tipo_gg = cg3.selectbox("Tipo", options=[TIPO_GASTO, TIPO_INGRESO], index=0)
+        n_pag_gg = cg4.selectbox("Pagado", options=ESTADOS_PAGADO_GG, index=0)
+        n_monto_gg = cg5.number_input("Monto (S/)", min_value=0.0, value=0.0, step=10.0, format="%.2f")
+        if cg6.form_submit_button("REGISTRAR", type="primary", use_container_width=True) and n_conc and n_monto_gg > 0:
+            filas_new = crear_movimiento_gg(
+                proyecto=proy_name,
+                responsable=n_socio_gg,
+                concepto=n_conc,
+                monto=n_monto_gg,
+                tipo=n_tipo_gg,
+                fecha=datetime.date.today(),
+                pagado=n_pag_gg,
+            )
+            st.session_state.gg_log = normalizar_df_gg(
+                pd.concat([df_gg_all_p, pd.DataFrame(filas_new, columns=COLS_GG)], ignore_index=True)
+            )
             clear_base_dfs()
             st.rerun()
 
     if not df_gg_p.empty:
-        st.dataframe(df_gg_p[['Fecha', 'Concepto', 'Monto']], use_container_width=True, hide_index=True)
+        df_gg_show = pd.DataFrame([
+            {
+                "Socio": r["Responsable"] or "Sin asignar",
+                "Producto / Servicio": r["Concepto"],
+                "Tipo": r["Tipo"],
+                "Fecha": format_date(r["Fecha"], default="—"),
+                "Pagado": r["Pagado"],
+                "Monto": format_monto_signado(monto_signado_gg(r["Tipo"], r["Monto"])),
+            }
+            for _, r in df_gg_p.iterrows()
+        ])
+        st.dataframe(df_gg_show, use_container_width=True, hide_index=True)
 
 
 def _render_tab_actas(proy_name, proy_data):
@@ -6818,10 +6860,15 @@ def _render_tab_punch(proy_name, proy_data):
     st.markdown("### 🔍 08. OBSERVACIONES Y CONTROL DE CALIDAD")
     st.caption("Control de observaciones técnicas, detalles finales y levantamiento de pendientes antes de la entrega al cliente.")
 
-    if 'pendientes_entrega' not in st.session_state:
+    if 'pendientes_entrega' not in st.session_state or not isinstance(st.session_state.pendientes_entrega, pd.DataFrame):
         st.session_state.pendientes_entrega = pd.DataFrame(columns=COLS_PUNCH)
+    for _c_pun in COLS_PUNCH:
+        if _c_pun not in st.session_state.pendientes_entrega.columns:
+            st.session_state.pendientes_entrega[_c_pun] = ""
 
-    df_punch = st.session_state.pendientes_entrega[st.session_state.pendientes_entrega['Proyecto'] == proy_name].copy()
+    df_punch = st.session_state.pendientes_entrega[
+        st.session_state.pendientes_entrega['Proyecto'] == proy_name
+    ].reset_index(drop=True).copy()
 
     col_btn1, _ = st.columns([3, 7])
     with col_btn1:
@@ -6835,23 +6882,28 @@ def _render_tab_punch(proy_name, proy_data):
                 p_prio = col_r2.selectbox("Prioridad", PRIORIDADES_PUNCH, index=1)
                 p_est = st.selectbox("Estado", STATUS_PUNCH)
 
-                if st.form_submit_button("REGISTRAR OBSERVACIÓN") and p_desc:
-                    n_row = pd.DataFrame([{
-                        'ID': f"PUN_{int(datetime.datetime.now().timestamp())}_{uuid.uuid4().hex[:6]}",
-                        'Proyecto': proy_name,
-                        'Ambiente': p_amb,
-                        'Elemento': p_elem,
-                        'Descripcion': p_desc,
-                        'Responsable': p_resp,
-                        'Prioridad': p_prio,
-                        'Estado': p_est,
-                        'Fecha_Deteccion': datetime.date.today().strftime("%d/%m/%Y"),
-                        'Fecha_Solucion': "",
-                        'Notas': ""
-                    }])
-                    st.session_state.pendientes_entrega = pd.concat([st.session_state.pendientes_entrega, n_row[COLS_PUNCH]], ignore_index=True)
-                    clear_base_dfs()
-                    st.rerun()
+                if st.form_submit_button("REGISTRAR OBSERVACIÓN"):
+                    if not (p_desc and str(p_desc).strip()):
+                        st.warning("Ingresa una descripción para registrar la observación.")
+                    else:
+                        n_row = pd.DataFrame([{
+                            'ID': f"PUN_{int(datetime.datetime.now().timestamp())}_{uuid.uuid4().hex[:6]}",
+                            'Proyecto': proy_name,
+                            'Ambiente': p_amb,
+                            'Elemento': (p_elem or "").strip(),
+                            'Descripcion': str(p_desc).strip(),
+                            'Responsable': (p_resp or "").strip(),
+                            'Prioridad': p_prio,
+                            'Estado': p_est,
+                            'Fecha_Deteccion': datetime.date.today().strftime("%d/%m/%Y"),
+                            'Fecha_Solucion': "",
+                            'Notas': ""
+                        }])
+                        st.session_state.pendientes_entrega = pd.concat([st.session_state.pendientes_entrega, n_row[COLS_PUNCH]], ignore_index=True)
+                        clear_base_dfs()
+                        _c_pun_k = f"c_base_df_punch_{proy_name}"
+                        st.session_state[_c_pun_k] = st.session_state.get(_c_pun_k, 0) + 1
+                        st.rerun()
 
     # Métricas del Punch List
     tot_punch = len(df_punch)
@@ -6877,7 +6929,11 @@ def _render_tab_punch(proy_name, proy_data):
     c_val = st.session_state.get(counter_key, 0)
     w_key = f"ed_punch_{proy_name}_{c_val}"
 
-    display_pun = df_punch[['ID', 'Ambiente', 'Elemento', 'Descripcion', 'Responsable', 'Prioridad', 'Estado', 'Fecha_Deteccion', 'Fecha_Solucion', 'Notas']].copy() if not df_punch.empty else pd.DataFrame(columns=['ID', 'Ambiente', 'Elemento', 'Descripcion', 'Responsable', 'Prioridad', 'Estado', 'Fecha_Deteccion', 'Fecha_Solucion', 'Notas'])
+    display_pun = (
+        df_punch[['ID', 'Ambiente', 'Elemento', 'Descripcion', 'Responsable', 'Prioridad', 'Estado', 'Fecha_Deteccion', 'Fecha_Solucion', 'Notas']].reset_index(drop=True).copy()
+        if not df_punch.empty
+        else pd.DataFrame(columns=['ID', 'Ambiente', 'Elemento', 'Descripcion', 'Responsable', 'Prioridad', 'Estado', 'Fecha_Deteccion', 'Fecha_Solucion', 'Notas'])
+    )
     display_pun['Fecha_Deteccion'] = display_pun['Fecha_Deteccion'].apply(lambda x: parse_date(x))
     display_pun['Fecha_Solucion'] = display_pun['Fecha_Solucion'].apply(lambda x: parse_date(x))
 
@@ -6889,12 +6945,13 @@ def _render_tab_punch(proy_name, proy_data):
         use_container_width=True,
         hide_index=True,
         num_rows="dynamic",
+        height=min(620, max(220, (len(st.session_state[base_pun_key]) + 2) * 38 + 42)),
         key=w_key,
         column_config={
             "ID": None,
             "Ambiente": st.column_config.SelectboxColumn("Ambiente", options=AMBIENTES_DEFAULT),
             "Elemento": st.column_config.TextColumn("Elemento"),
-            "Descripcion": st.column_config.TextColumn("Descripción del Detalle", width="large", required=True),
+            "Descripcion": st.column_config.TextColumn("Descripción del Detalle", width="large"),
             "Responsable": st.column_config.TextColumn("Responsable"),
             "Prioridad": st.column_config.SelectboxColumn("Prioridad", options=PRIORIDADES_PUNCH),
             "Estado": st.column_config.SelectboxColumn("Estado", options=STATUS_PUNCH),

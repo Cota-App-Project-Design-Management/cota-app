@@ -23,9 +23,11 @@ import cota.config
 import cota.utils
 import cota.db
 import cota.cotizacion
+import cota.gastos_generales
 import cota.pdf
 import cota.ui.styles
 import cota.ui.components
+import cota.ui.gastos_generales
 import cota.ui.views_main
 import cota.ui.cuadro_pagos
 import cota.ui.views_project
@@ -35,9 +37,11 @@ for _mod in (
     cota.utils,
     cota.db,
     cota.cotizacion,
+    cota.gastos_generales,
     cota.pdf,
     cota.ui.styles,
     cota.ui.components,
+    cota.ui.gastos_generales,
     cota.ui.views_main,
     cota.ui.cuadro_pagos,
     cota.ui.views_project,

@@ -4,6 +4,7 @@ migraciones automáticas no destructivas y operaciones en cascada.
 """
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -47,7 +48,7 @@ COLS_TASKS = [
 
 COLS_MAESTRO = ['ID_Contratista', 'Especialidad', 'Ubicación_Base', 'Notas']
 COLS_HIST = ['ID_Contratista', 'Estado', 'Responsable']
-COLS_GG = ['Proyecto', 'Fecha', 'Responsable', 'Concepto', 'Monto']
+COLS_GG = ['ID', 'Proyecto', 'Fecha', 'Responsable', 'Concepto', 'Tipo', 'Pagado', 'Monto', 'Notas', 'Origen_Ref']
 COLS_TODO = ['ID', 'Proyecto', 'Categoria', 'Tarea', 'Responsable', 'Check']
 COLS_PAGOS = ['ID', 'Proyecto', 'Partida', 'Contratista', 'Fecha', 'Monto', 'Tipo', 'Notas']
 COLS_P_INFO = [
@@ -473,6 +474,46 @@ def cargar_tabla(conn, sheet_url, nube_ok, pestaña, columnas):
             if not str(r_e.get('Fecha_Cambio', '')).strip() and str(r_e.get('Fecha_Limite', '')).strip():
                 df.at[i_e, 'Fecha_Cambio'] = str(r_e.get('Fecha_Limite', '')).strip()
 
+    if pestaña == 'gg_log':
+        seen_gg_ids = set()
+        for i_g, r_g in df.iterrows():
+            raw_m = float(pd.to_numeric(r_g.get('Monto', 0.0), errors='coerce') or 0.0)
+            raw_t = str(r_g.get('Tipo', '') or '').strip().lower()
+            if 'neteo' in raw_t or 'liquid' in raw_t or 'transf' in raw_t:
+                t_norm = 'Neteo (Cobro)' if ('cobro' in raw_t or 'recib' in raw_t or '+' in raw_t) else 'Neteo (Pago)'
+            elif 'ingr' in raw_t or 'depos' in raw_t or 'abon' in raw_t or raw_t == '+':
+                t_norm = 'Ingreso'
+            else:
+                t_norm = 'Gasto'
+            df.at[i_g, 'Tipo'] = t_norm
+            df.at[i_g, 'Monto'] = round(abs(raw_m), 2)
+
+            raw_pag = str(r_g.get('Pagado', '') or '').strip().lower()
+            if raw_pag in ('no', 'false', '0', 'n', 'pendiente', 'por pagar', '🟡 no', '⏳ no'):
+                df.at[i_g, 'Pagado'] = 'NO'
+            else:
+                df.at[i_g, 'Pagado'] = 'SI'
+
+            d_g = parse_date(r_g.get('Fecha', ''))
+            df.at[i_g, 'Fecha'] = d_g.strftime('%Y-%m-%d') if d_g is not None else ''
+
+            id_g = str(r_g.get('ID', '') or '').strip()
+            if not id_g or id_g in seen_gg_ids:
+                seed_g = "|".join([
+                    str(i_g),
+                    str(r_g.get('Proyecto', '') or '').strip(),
+                    df.at[i_g, 'Fecha'],
+                    str(r_g.get('Responsable', '') or '').strip(),
+                    str(r_g.get('Concepto', '') or '').strip(),
+                    f"{df.at[i_g, 'Monto']:.2f}",
+                ])
+                id_g = f"GG_LEG_{i_g + 1:04d}_{hashlib.md5(seed_g.encode('utf-8')).hexdigest()[:8]}"
+                while id_g in seen_gg_ids:
+                    id_g = f"{id_g}_{len(seen_gg_ids)}"
+            seen_gg_ids.add(id_g)
+            df.at[i_g, 'ID'] = id_g
+        df = df[COLS_GG].reset_index(drop=True)
+
     st.session_state.original_tables[pestaña] = df.copy()
     return df
 
@@ -747,6 +788,12 @@ def renombrar_proyecto(viejo_nombre, nuevo_nombre):
             if 'Proyecto' in df.columns:
                 mask = df['Proyecto'] == viejo_nombre
                 df.loc[mask, 'Proyecto'] = nuevo_nombre
+            if t_key == 'gg_log' and 'Origen_Ref' in df.columns:
+                old_pref = f"CPGG::{viejo_nombre}::"
+                new_pref = f"CPGG::{nuevo_nombre}::"
+                df['Origen_Ref'] = df['Origen_Ref'].astype(str).apply(
+                    lambda s: new_pref + s[len(old_pref):] if s.startswith(old_pref) else s
+                )
 
     # Actualizar estado de proyecto activo si corresponde
     if st.session_state.get('proy_activo') == viejo_nombre:
@@ -1322,7 +1369,7 @@ def on_table_edit(base_key, widget_key, master_state_key, group_cols=None, group
         if df is None or not isinstance(df, pd.DataFrame):
             return
 
-        df_new = df.copy()
+        df_new = df.reset_index(drop=True).copy()
 
         # 1. Aplicar celdas editadas
         for idx, cols in edits.get("edited_rows", {}).items():
@@ -1333,7 +1380,7 @@ def on_table_edit(base_key, widget_key, master_state_key, group_cols=None, group
                 df_new.at[row_idx, col] = val
 
         # 2. Aplicar eliminaciones
-        deleted_indices = [int(i) for i in edits.get("deleted_rows", [])]
+        deleted_indices = [int(i) for i in edits.get("deleted_rows", []) if 0 <= int(i) < len(df_new)]
         if deleted_indices:
             df_new = df_new.drop(index=deleted_indices).reset_index(drop=True)
 
@@ -1466,6 +1513,26 @@ def on_table_edit(base_key, widget_key, master_state_key, group_cols=None, group
                         df_new.at[i_r, 'Fin'] = d_i
             if 'Orden' in df_new.columns:
                 df_new['Orden'] = list(range(1, len(df_new) + 1))
+
+        # Normalizar defaults en observaciones / punch list (pendientes_entrega)
+        if master_state_key == 'pendientes_entrega':
+            if 'Ambiente' in df_new.columns:
+                df_new['Ambiente'] = df_new['Ambiente'].fillna("").astype(str).apply(
+                    lambda v: v.strip() if v.strip() and v.strip().lower() not in ('nan', 'none') else 'General / Toda la casa'
+                )
+            if 'Prioridad' in df_new.columns:
+                df_new['Prioridad'] = df_new['Prioridad'].fillna("").astype(str).apply(
+                    lambda v: v.strip() if v.strip() and v.strip().lower() not in ('nan', 'none') else 'Media'
+                )
+            if 'Estado' in df_new.columns:
+                df_new['Estado'] = df_new['Estado'].fillna("").astype(str).apply(
+                    lambda v: v.strip() if v.strip() and v.strip().lower() not in ('nan', 'none') else '🔴 Pendiente'
+                )
+            if 'Fecha_Deteccion' in df_new.columns:
+                hoy_p = datetime.date.today()
+                df_new['Fecha_Deteccion'] = df_new['Fecha_Deteccion'].apply(
+                    lambda x: parse_date(x) or hoy_p
+                )
 
         st.session_state[base_key] = df_new
 
