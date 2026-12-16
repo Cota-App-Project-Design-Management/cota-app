@@ -312,11 +312,15 @@ def render_alertas_cruce_contratistas(proy_name: str) -> dict:
 
 def render_alertas_cruce_partida(proy_name: str, part_name: str) -> list[dict]:
     """Muestra un aviso inline debajo de una Partida si alguna de sus tareas tiene cruce activo sin autorizar."""
-    info = detectar_cruces_contratistas(
-        st.session_state.get("tasks"),
-        proy_name=proy_name,
-        df_proyectos=st.session_state.get("proyectos"),
-    )
+    _cached = st.session_state.get("_obra_cruces_cache")
+    if isinstance(_cached, tuple) and len(_cached) == 2 and _cached[0] == proy_name and isinstance(_cached[1], dict):
+        info = _cached[1]
+    else:
+        info = detectar_cruces_contratistas(
+            st.session_state.get("tasks"),
+            proy_name=proy_name,
+            df_proyectos=st.session_state.get("proyectos"),
+        )
     activos_p = [
         c for c in info.get("activos", [])
         if c.get("partida") == part_name and not c.get("mismo_proyecto", False)
@@ -347,6 +351,7 @@ def render_alertas_cruce_partida(proy_name: str, part_name: str) -> list[dict]:
                 help=f"Autorizar cruce para '{c['tarea']}'",
             ):
                 establecer_permitir_cruce_tarea(c["idx_task"], True)
+                st.session_state.pop("_obra_cruces_cache", None)
                 st.rerun()
     return activos_p
 
@@ -359,6 +364,7 @@ def render_header(
     studio_name="",
     app_title=None,
     app_subtitle=None,
+    right_badge="",
     **kwargs,
 ):
     """Renderiza el header principal corporativo del estudio."""
@@ -369,14 +375,18 @@ def render_header(
     logo_src = get_image_base64(logo_path or "logo/Logo Full.png") or marca.get("logo_base64")
     logo_html = f'<img src="{logo_src}" class="header-logo">' if logo_src else ""
     divider_html = '<div class="header-divider"></div>' if (logo_src and resolved_studio) else ""
+    right_html = f'<div class="header-meta-pill">{html_lib.escape(str(right_badge).strip())}</div>' if str(right_badge or "").strip() else ""
     html = (
         f'<div class="header-container">'
+        f'<div class="header-left">'
         f'{logo_html}'
         f'{divider_html}'
         f'<div class="header-title-box" style="{"display:none;" if not resolved_studio else ""}">'
         f'{f"<h1 class=header-title>{html_lib.escape(resolved_studio)}</h1>" if resolved_studio else ""}'
         f'{f"<div class=header-subtitle>{html_lib.escape(str(raw_sub).strip())}</div>" if resolved_studio and str(raw_sub or "").strip() and str(raw_sub or "").strip().upper() != "PROJECT & DESIGN MANAGEMENT" else ""}'
         f'</div>'
+        f'</div>'
+        f'{right_html}'
         f'</div>'
     )
     st.markdown(html, unsafe_allow_html=True)
@@ -455,138 +465,6 @@ def render_chat_notas_proyecto(proy_name: str, socios_disp: list[str] | None = N
             return
         aplicar_accion_chat_notas_proyecto(proy_name, raw_val)
         st.session_state[bridge_key] = ""
-
-    st.markdown(
-        """
-        <style>
-        div[data-testid="stTextInput"]:has(input[aria-label^="CHAT_BRIDGE_"]) {
-            position: absolute !important;
-            width: 1px !important;
-            height: 1px !important;
-            opacity: 0 !important;
-            overflow: hidden !important;
-            pointer-events: none !important;
-            margin: 0 !important;
-            padding: 0 !important;
-        }
-        .cota-chat-container {
-            background: #FFFFFF;
-            border: 1px solid #DFD9CE;
-            border-radius: 12px;
-            padding: 12px;
-            box-shadow: 0 2px 8px rgba(38, 35, 32, 0.04);
-        }
-        .cota-chat-messages {
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            max-height: 360px;
-            overflow-y: auto;
-            padding: 2px 4px 8px 2px;
-        }
-        .cota-chat-bubble {
-            position: relative;
-            background: #FAF8F5;
-            border: 1px solid #DFD9CE;
-            border-left: 4px solid #C85A32;
-            border-radius: 10px;
-            padding: 8px 12px 10px 12px;
-            transition: background-color 0.2s ease, box-shadow 0.2s ease;
-        }
-        .cota-chat-bubble:hover {
-            background: #F7F3EC;
-            box-shadow: 0 2px 6px rgba(38, 35, 32, 0.06);
-        }
-        .cota-chat-bubble.cota-chat-highlight {
-            background: #FDECE6 !important;
-            box-shadow: 0 0 0 2px #C85A32 !important;
-        }
-        .cota-chat-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 4px;
-            gap: 8px;
-        }
-        .cota-chat-author {
-            color: #C85A32;
-            font-weight: 700;
-            font-size: 12.5px;
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-        }
-        .cota-chat-meta {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-        }
-        .cota-chat-time {
-            color: #8C8278;
-            font-family: monospace;
-            font-size: 11px;
-        }
-        .cota-chat-edited {
-            color: #8C8278;
-            font-size: 10.5px;
-            font-style: italic;
-        }
-        .cota-chat-dots-btn {
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            width: 24px;
-            height: 24px;
-            border-radius: 6px;
-            color: #6E665E;
-            font-size: 16px;
-            font-weight: 800;
-            line-height: 1;
-            user-select: none;
-            transition: background 0.15s ease, color 0.15s ease;
-        }
-        .cota-chat-dots-btn:hover {
-            background: rgba(200, 90, 50, 0.14);
-            color: #C85A32;
-        }
-        .cota-chat-quote {
-            background: #EFECE6;
-            border-left: 3px solid #C85A32;
-            border-radius: 6px;
-            padding: 5px 9px;
-            margin-bottom: 6px;
-            cursor: pointer;
-            transition: background 0.15s ease;
-        }
-        .cota-chat-quote:hover {
-            background: #E6E1D8;
-        }
-        .cota-chat-quote-author {
-            color: #C85A32;
-            font-weight: 700;
-            font-size: 11px;
-            margin-bottom: 1px;
-        }
-        .cota-chat-quote-text {
-            color: #5A534A;
-            font-size: 11.5px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            max-width: 100%;
-        }
-        .cota-chat-text {
-            color: #262320;
-            font-size: 13px;
-            line-height: 1.48;
-            white-space: pre-wrap;
-            word-break: break-word;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
 
     st.text_input(
         bridge_label,
@@ -1102,6 +980,50 @@ def render_chat_notas_proyecto(proy_name: str, socios_disp: list[str] | None = N
     components.html(js_controller, height=0, scrolling=False)
 
 
+def _supports_lazy_download() -> bool:
+    """Detecta si la versión de Streamlit soporta `data` callable y `on_click='ignore'` en `st.download_button`."""
+    try:
+        parts = tuple(int(p) for p in str(getattr(st, "__version__", "0.0")).split(".")[:2])
+        return parts >= (1, 43)
+    except Exception:
+        return False
+
+
+def render_lazy_download_button(
+    label: str,
+    data_fn,
+    file_name: str,
+    mime: str,
+    key: str | None = None,
+    type: str = "secondary",
+    use_container_width: bool = True,
+    help: str | None = None,
+):
+    """Renderiza `st.download_button` evaluando `data_fn` bajo demanda y sin rerun innecesario."""
+    if _supports_lazy_download():
+        return st.download_button(
+            label=label,
+            data=data_fn,
+            file_name=file_name,
+            mime=mime,
+            key=key,
+            type=type,
+            use_container_width=use_container_width,
+            on_click="ignore",
+            help=help,
+        )
+    return st.download_button(
+        label=label,
+        data=data_fn(),
+        file_name=file_name,
+        mime=mime,
+        key=key,
+        type=type,
+        use_container_width=use_container_width,
+        help=help,
+    )
+
+
 def render_editor_valor_contrato(
     proy_name: str,
     key_prefix: str = "sb",
@@ -1133,10 +1055,10 @@ def render_editor_valor_contrato(
     if show_summary_box:
         sub_lbl = "Valor manual · Sincronizado con Finanzas" if es_manual else "Calculado desde presupuesto / ficha"
         st.markdown(
-            f"<div style='background:#FAF8F5; border:1px solid #DFD9CE; border-left:3px solid #C85A32; border-radius:8px; padding:8px 11px; margin-bottom:6px;'>"
-            f"<div style='font-size:10px; font-weight:700; color:#6E665E; text-transform:uppercase; letter-spacing:0.06em;'>Valor del Contrato</div>"
-            f"<div style='font-size:17px; font-weight:700; color:#262320; font-family:monospace; margin-top:2px;'>{format_currency(val_act)}</div>"
-            f"<div style='font-size:10px; color:#6E665E; margin-top:2px;'>{sub_lbl}</div>"
+            f"<div style='background:linear-gradient(180deg, #FFFFFF 0%, #FAF8F5 100%); border:1px solid #DFD9CE; border-left:4px solid var(--clay-primary, #C85A32); border-radius:10px; padding:10px 12px; margin-bottom:8px; box-shadow:0 2px 6px rgba(38,35,32,0.04);'>"
+            f"<div style='font-size:10px; font-weight:700; color:#6E665E; text-transform:uppercase; letter-spacing:0.07em;'>Valor del Contrato</div>"
+            f"<div style='font-size:17.5px; font-weight:700; color:#262320; font-family:\"JetBrains Mono\", monospace; font-variant-numeric:tabular-nums; margin-top:2px;'>{format_currency(val_act)}</div>"
+            f"<div style='font-size:10.5px; color:#8C8277; margin-top:3px;'>{sub_lbl}</div>"
             f"</div>",
             unsafe_allow_html=True,
         )
@@ -1173,29 +1095,6 @@ def render_editor_valor_contrato(
         help="Monto total del contrato en Soles. Útil para proyectos sin presupuesto detallado; se sincroniza con Resumen y Finanzas.",
     )
 
-    st.markdown(
-        """
-        <style>
-        div[class*="st-key-"][class*="_usar_ppto_contrato_"] {
-            background: #FAF8F5;
-            border: 1px solid #DFD9CE;
-            border-radius: 6px;
-            padding: 3px 9px;
-            margin-top: -6px;
-            margin-bottom: 6px;
-        }
-        div[class*="st-key-"][class*="_usar_ppto_contrato_"] label {
-            margin-bottom: 0 !important;
-        }
-        div[class*="st-key-"][class*="_usar_ppto_contrato_"] label p {
-            font-size: 11.5px !important;
-            font-weight: 600 !important;
-            color: #262320 !important;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
     st.checkbox(
         f"Usar presupuesto ({format_currency(ppto_calc)})",
         key=use_key,

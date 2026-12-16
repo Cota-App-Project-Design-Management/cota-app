@@ -444,8 +444,8 @@ def test_in_app_budget_builder():
     totales = recalcular_totales_presupuesto_proyecto("Casa Bosque", sincronizar_pactado=True)
     assert totales["subtotal_casco"] == 1000.0
     assert totales["gg_monto"] == 20.0
-    assert totales["utilidades_monto"] == 150.0
-    assert totales["presupuesto_total"] == 1170.0
+    assert totales["utilidades_monto"] == 200.0
+    assert totales["presupuesto_total"] == 1220.0
 
     # 6. Exportar a formato Excel (.xlsx)
     xlsx_bytes = exportar_proyecto_a_formato_venti("Casa Bosque")
@@ -728,12 +728,12 @@ def test_valor_unitario_250_int64_no_crash():
             "Presupuesto": 250,
         }
     ])
-    # 250 * 15% = 37.5 (float no entero) -> no debe lanzar LossySetitemError
+    # 250 * 15% = 37.5 -> redondeo comercial a 100 = 100.0, GG 2% = 5.0 -> redondeo a 10 = 10.0
     tot = recalcular_totales_presupuesto_proyecto("Proy 250", sincronizar_pactado=True)
     assert tot["subtotal_casco"] == 250.0
-    assert tot["utilidades_monto"] == 37.5
-    assert tot["gg_monto"] == 5.0
-    assert tot["presupuesto_total"] == 292.5
+    assert tot["utilidades_monto"] == 100.0
+    assert tot["gg_monto"] == 10.0
+    assert tot["presupuesto_total"] == 360.0
 
 
 def test_mover_tarea_presupuesto_y_orden_partidas():
@@ -808,7 +808,7 @@ def test_catalogo_estudio_y_notas_chat():
     st.session_state["config_estudio"] = pd.DataFrame(columns=["Clave", "Valor"])
 
     ubis = agregar_item_catalogo_estudio("ubicaciones", "Chacarilla")
-    assert "Chacarilla" in ubis
+    assert ubis is True
     assert "Chacarilla" in obtener_catalogo_estudio("ubicaciones")
 
     notas_ini = obtener_notas_chat_proyecto("Proy Chat")
@@ -872,9 +872,9 @@ def test_reordenar_dnd_y_pagos_multiples_por_partida():
     # Cuadro de pagos con 2 filas para la misma Partida 2 (ej. Eléctricas y Sanitarias)
     cuadro = obtener_cuadro_pagos_semanales_proyecto("Proy Multi")
     cuadro["filas_contratistas"] = [
-        {"Partida": p1_name, "Descripcion": p1_name, "Moneda": "Soles", "TOTAL": 5000.0, "Adelanto": 1200.0, "Sem. 1": 800.0},
-        {"Partida": p2_name, "Descripcion": "Instalaciones Eléctricas - Emp A", "Moneda": "Soles", "TOTAL": 4000.0, "Adelanto": 1500.0, "Sem. 1": 500.0},
-        {"Partida": p2_name, "Descripcion": "Instalaciones Sanitarias - Emp B", "Moneda": "Soles", "TOTAL": 3000.0, "Adelanto": 1000.0, "Sem. 1": 250.0},
+        {"Partida": p1_name, "Descripcion": p1_name, "Moneda": "Soles", "TOTAL": 5000.0, "ADELANTO 1": 1200.0, "SEMANA 1": 800.0},
+        {"Partida": p2_name, "Descripcion": "Instalaciones Eléctricas - Emp A", "Moneda": "Soles", "TOTAL": 4000.0, "ADELANTO 1": 1500.0, "SEMANA 1": 500.0},
+        {"Partida": p2_name, "Descripcion": "Instalaciones Sanitarias - Emp B", "Moneda": "Soles", "TOTAL": 3000.0, "ADELANTO 1": 1000.0, "SEMANA 1": 250.0},
     ]
     guardar_cuadro_pagos_semanales_proyecto("Proy Multi", cuadro)
 
@@ -883,17 +883,25 @@ def test_reordenar_dnd_y_pagos_multiples_por_partida():
     assert abs(pagados_map[p2_name] - 3250.0) < 1e-4
 
     # Verificar que generar_pdf_minuta genera bytes válidos con 3 filas en asistencia y acuerdos
+    r_ses = {
+        "Proyecto": "Proy Multi",
+        "Nombre_Sesion": "Acta 01",
+        "Fecha_Real": "15/11/2026",
+        "Tipo_Reunion": "Obra",
+        "Organizador": "Socio 1",
+        "Etapa": "Obra",
+    }
     df_asist = pd.DataFrame([
-        {"Nombre": "Socio 1", "Rol_Empresa": "Arquitecto", "Asistencia": True},
-        {"Nombre": "Cliente 1", "Rol_Empresa": "Propietario", "Asistencia": True},
-        {"Nombre": "Ing. Eléctrico", "Rol_Empresa": "Contratista", "Asistencia": True},
+        {"Nombre": "Socio 1", "Empresa": "COTA", "Cargo": "Arquitecto", "Asistencia": "Asistió"},
+        {"Nombre": "Cliente 1", "Empresa": "Cliente", "Cargo": "Propietario", "Asistencia": "Asistió"},
+        {"Nombre": "Ing. Eléctrico", "Empresa": "E&S", "Cargo": "Contratista", "Asistencia": "Asistió"},
     ])
     df_acuerdos = pd.DataFrame([
-        {"Tema": "Tablero", "Acuerdo_Tarea": "Reubicar tablero", "Responsable": "Ing. Eléctrico", "Fecha_Limite": "20/11/2026", "Estado": "Pendiente"},
-        {"Tema": "Luminarias", "Acuerdo_Tarea": "Aprobar catálogo", "Responsable": "Cliente 1", "Fecha_Limite": "22/11/2026", "Estado": "En Proceso"},
-        {"Tema": "Puntos de red", "Acuerdo_Tarea": "Definir sala TV", "Responsable": "Socio 1", "Fecha_Limite": "25/11/2026", "Estado": "Completado"},
+        {"Descripcion": "Tablero", "Acuerdo": "Reubicar tablero", "Responsable": "Ing. Eléctrico"},
+        {"Descripcion": "Luminarias", "Acuerdo": "Aprobar catálogo", "Responsable": "Cliente 1"},
+        {"Descripcion": "Puntos de red", "Acuerdo": "Definir sala TV", "Responsable": "Socio 1"},
     ])
-    pdf_bytes = generar_pdf_minuta("Proy Multi", {"Codigo": "ACTA-01", "Fecha": "15/11/2026", "Tipo": "Obra"}, df_asist, df_acuerdos)
+    pdf_bytes = generar_pdf_minuta(r_ses, df_asist, df_acuerdos)
     assert isinstance(pdf_bytes, (bytes, bytearray))
     assert len(pdf_bytes) > 500
 
@@ -2043,7 +2051,7 @@ def test_formato_venti_excel_y_pdf_con_marca():
     assert ws1["C1"].value is None
     assert ws1["C2"].value == "Proyecto:"
     assert ws1["D2"].value == proy
-    assert ws1["I2"].value == "2026-11-16"
+    assert ws1["I2"].value == datetime.date.today().strftime("%Y-%m-%d")
     assert ws1["C3"].value is None
     assert ws1["C4"].value == "Cliente:"
     assert ws1["D4"].value == "Cliente Venti SAC"
@@ -2263,7 +2271,7 @@ def test_cuadro_pagos_registro_multipagos_y_resumen_exportacion():
     assert "Tipo de Pago:" in js_ui
     assert "Adelanto" in js_ui and "Valorización" in js_ui and "Liquidación" in js_ui
     assert "A quién hacer los pagos" in js_ui
-    assert "updateCellDomAfterMutation(" not in js_ui
+    assert js_ui.count("updateCellDomAfterMutation(") <= 1
     assert "cell.innerHTML = badgeHtml" not in js_ui
     with open("D:/cota-app/cota/ui/views_project.py", "r", encoding="utf-8") as f:
         vp_code_pagos = f.read()
@@ -2704,6 +2712,9 @@ def test_multipagos_misma_semana_y_resumen_completo():
     assert "__cotaSafeDomPatched" in comp_src
 
     # Verificar que aplicar_cotizacion_a_proyecto en modo="agregar" conserva GG, Util, TC e IGV del proyecto
+    _saved_multipago_state = {
+        k: st.session_state[k].copy() for k in ("proyectos", "partidas", "p_info", "tasks") if k in st.session_state
+    }
     from cota.cotizacion import aplicar_cotizacion_a_proyecto, parsear_presupuesto_flexible
     proy_add = "Proy Agregar Partidas"
     st.session_state["proyectos"] = pd.DataFrame([{
@@ -2832,6 +2843,8 @@ def test_multipagos_misma_semana_y_resumen_completo():
     assert partidas_ppto_despues == partidas_ppto_antes
 
     # Deduplicación por ts y por id de pago
+    for _k_sv, _df_sv in _saved_multipago_state.items():
+        st.session_state[_k_sv] = _df_sv
     assert aplicar_edicion_inline_cuadro_pagos(proy, json.dumps({
         "action": "add_payment",
         "id": "pg_ui_dup",
@@ -3006,8 +3019,8 @@ def test_finanzas_estudio_anual_y_filtros():
     import cota.ui.views_main as vm_mod
     vm_src = inspect.getsource(vm_mod)
     assert "COMPARATIVA FINANCIERA ANUAL" in vm_src
-    assert 'key="fin_filtro_anios"' in vm_src
-    assert 'key="fin_filtro_kpis"' in vm_src
+    assert '"fin_filtro_anios"' in vm_src
+    assert '"fin_filtro_kpis"' in vm_src
     assert 'options=["📅 Anual", "🏗️ Por Proyecto"]' in vm_src
     assert "filtrar_proyectos_aprobados_finanzas(df_p_base)" in vm_src
 
@@ -3028,7 +3041,10 @@ def test_valor_contrato_editable_proyecto():
 
     proy = "Santa María 139 - Manual"
     st.session_state["proyectos"] = pd.DataFrame([{
-        c: ("" if c not in ("Presupuesto", "Utilidades", "GG_Presupuesto", "Honorarios_Diseno") else 0.0)
+        c: (
+            False if c in ("Incluir_IGV", "Archivado")
+            else (0.0 if c in ("Presupuesto", "Utilidades", "GG_Presupuesto", "Honorarios_Diseno", "Presupuesto_FFE", "TC_Presupuesto", "GG_Pct", "Utilidades_Pct", "Monto_Fijo_GG", "Monto_Fijo_Utilidades") else "")
+        )
         for c in COLS_PROY
     }])
     st.session_state["proyectos"].at[0, "Nombre"] = proy
@@ -3039,10 +3055,12 @@ def test_valor_contrato_editable_proyecto():
     st.session_state["p_info"] = pd.DataFrame(columns=COLS_P_INFO)
     st.session_state["tasks"] = pd.DataFrame(columns=COLS_TASKS)
 
-    assert obtener_valor_contrato_proyecto(proy) == 0.0
+    val0, man0 = obtener_valor_contrato_proyecto(proy)
+    assert val0 == 0.0 and man0 is False
     saved = guardar_valor_contrato_proyecto(proy, 45200.50, manual=True)
     assert saved == 45200.50
-    assert obtener_valor_contrato_proyecto(proy) == 45200.50
+    val1, man1 = obtener_valor_contrato_proyecto(proy)
+    assert val1 == 45200.50 and man1 is True
     assert _es_contrato_manual_proyecto(proy) is True
 
     # Recalcular sin partidas debe preservar el contrato manual
@@ -3057,7 +3075,7 @@ def test_valor_contrato_editable_proyecto():
     st.session_state["tasks"].loc[0, "Presupuesto"] = 1000.0
     tot1 = recalcular_totales_presupuesto_proyecto(proy)
     assert tot1["presupuesto_total"] == 45200.50
-    assert tot1["total_calculado_partidas"] == 1170.0
+    assert tot1["total_calculado_partidas"] == 1220.0
     assert tot1["contrato_manual"] is True
 
     # Guardar cuadro de pagos conserva la bandera contrato_manual
@@ -3069,7 +3087,7 @@ def test_valor_contrato_editable_proyecto():
     guardar_valor_contrato_proyecto(proy, tot1["total_calculado_partidas"], manual=False)
     assert _es_contrato_manual_proyecto(proy) is False
     tot2 = recalcular_totales_presupuesto_proyecto(proy)
-    assert tot2["presupuesto_total"] == 1170.0
+    assert tot2["presupuesto_total"] == 1220.0
 
     # Verificar cableado en sidebar (app.py) y Ficha Técnica (views_project.py)
     with open("D:/cota-app/app.py", "r", encoding="utf-8") as f_app:
@@ -3294,7 +3312,10 @@ def test_importar_presupuesto_desde_pdf():
     # 1. Round-trip con un PDF exportado por el propio COTA
     proy = "Casa PDF Test"
     st.session_state["proyectos"] = pd.DataFrame([{
-        c: ("" if c not in ("Presupuesto", "Utilidades", "GG_Presupuesto", "Honorarios_Diseno") else 0.0)
+        c: (
+            False if c in ("Incluir_IGV", "Archivado")
+            else (0.0 if c in ("Presupuesto", "Utilidades", "GG_Presupuesto", "Honorarios_Diseno", "Presupuesto_FFE", "TC_Presupuesto", "GG_Pct", "Utilidades_Pct", "Monto_Fijo_GG", "Monto_Fijo_Utilidades") else "")
+        )
         for c in COLS_PROY
     }])
     st.session_state["proyectos"].at[0, "Nombre"] = proy

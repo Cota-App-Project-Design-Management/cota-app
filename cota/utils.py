@@ -13,6 +13,7 @@ import pandas as pd
 
 _IMAGE_B64_CACHE = {}
 _LOGO_PNG_CACHE = {}
+_BRANDING_FILE_CACHE = {}
 
 
 def safe_float(val, default=0.0):
@@ -894,10 +895,17 @@ def obtener_marca_estudio():
     data_file = {}
     if os.path.isfile(branding_file):
         try:
-            with open(branding_file, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    data_file = loaded
+            _b_mtime = os.path.getmtime(branding_file)
+            _b_ck = (branding_file, _b_mtime)
+            if _b_ck in _BRANDING_FILE_CACHE:
+                data_file = _BRANDING_FILE_CACHE[_b_ck]
+            else:
+                with open(branding_file, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        data_file = loaded
+                _BRANDING_FILE_CACHE.clear()
+                _BRANDING_FILE_CACHE[_b_ck] = data_file
         except Exception:
             data_file = {}
 
@@ -1057,6 +1065,7 @@ def guardar_marca_estudio(studio_name=None, brand_color=None, uploaded_logo_byte
     try:
         with open(branding_file, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
+        _BRANDING_FILE_CACHE.clear()
     except Exception:
         pass
 

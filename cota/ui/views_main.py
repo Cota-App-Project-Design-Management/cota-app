@@ -7,6 +7,7 @@ Estética: Warm Architectural Atelier (#F7F4EF, #C85A32, #262320, #4A7C59, #D98A
 
 import calendar
 import datetime
+import html as html_lib
 import re
 import altair as alt
 import pandas as pd
@@ -168,6 +169,80 @@ def _generar_barra_avance(pct: int, length: int = 10) -> str:
     filled = int(round(length * p_val / 100))
     bar = "█" * filled + "░" * (length - filled)
     return f"{bar} {p_val}%"
+
+
+def _render_empty_state(icon: str, title: str, subtitle: str = ""):
+    """Renderiza un estado vacío limpio y arquitectónico."""
+    st.markdown(
+        f"<div class='cota-empty-state'>"
+        f"<div class='cota-empty-state-icon'>{icon}</div>"
+        f"<div class='cota-empty-state-title'>{html_lib.escape(str(title))}</div>"
+        f"{f'<div class=cota-empty-state-sub>{html_lib.escape(str(subtitle))}</div>' if subtitle else ''}"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _render_editar_ficha_body(proy_name, idx_p, exist_divs, exist_ubis, tipos_cat, fecha_hoy):
+    """Formulario limpio de edición de ficha de proyecto (usado dentro de modal dialog)."""
+    if idx_p not in st.session_state.proyectos.index:
+        st.warning("El proyecto ya no se encuentra en la tabla.")
+        return
+    proy = st.session_state.proyectos.loc[idx_p]
+    with st.form(f"edit_params_dlg_{idx_p}"):
+        c_n1, c_n2 = st.columns(2)
+        n_nom = c_n1.text_input("Nombre", value=proy_name)
+        n_cli = c_n2.text_input("Cliente", value=safe_str(proy.get('Cliente', '')))
+        c_n3, c_n4 = st.columns(2)
+        n_div = c_n3.selectbox("Carpeta", exist_divs, index=exist_divs.index(proy.get('Division', 'General')) if proy.get('Division', 'General') in exist_divs else 0)
+        n_est = c_n4.selectbox("Estado", STATUS_PROYECTOS, index=STATUS_PROYECTOS.index(proy.get('Estado')) if proy.get('Estado') in STATUS_PROYECTOS else 0)
+        c_n5, c_n6 = st.columns(2)
+        opciones_ubi_ed = exist_ubis + ["+ Agregar Ubicación"]
+        idx_ubi_ed = exist_ubis.index(proy.get('Ubicación', 'Lima')) if proy.get('Ubicación', 'Lima') in exist_ubis else 0
+        n_ubi_sel = c_n5.selectbox("Ubicación", opciones_ubi_ed, index=idx_ubi_ed)
+        n_tipo = c_n6.selectbox("Tipo", tipos_cat, index=tipos_cat.index(proy.get('Tipo_Proyecto')) if proy.get('Tipo_Proyecto') in tipos_cat else 0)
+        n_ubi_new = st.text_input("Nueva Ubicación (opcional)", placeholder="Ej. San Borja").strip()
+        col_d1, col_d2 = st.columns(2)
+        d_i = col_d1.date_input("Inicio", value=parse_date(proy.get('Inicio')) or fecha_hoy)
+        d_f = col_d2.date_input("Fin", value=parse_date(proy.get('Fin')) or fecha_hoy)
+        n_drive = st.text_input("Presentación Drive / Slides (URL)", value=safe_str(proy.get('Link_Drive', '')))
+        st.caption("💡 El presupuesto total, utilidades, gastos generales y honorarios se administran en **03. PRESUPUESTO**.")
+
+        if st.form_submit_button("💾 ACTUALIZAR DATOS", type="primary", use_container_width=True):
+            if n_nom != proy_name:
+                renombrar_proyecto(proy_name, n_nom)
+            if n_ubi_new:
+                agregar_item_catalogo_estudio("ubicaciones", n_ubi_new)
+                n_ubi_final = n_ubi_new
+            else:
+                n_ubi_final = proy.get('Ubicación', 'Lima') if n_ubi_sel == "+ Agregar Ubicación" else n_ubi_sel
+
+            st.session_state.proyectos.at[idx_p, 'Nombre'] = n_nom
+            st.session_state.proyectos.at[idx_p, 'Cliente'] = n_cli
+            st.session_state.proyectos.at[idx_p, 'Division'] = n_div
+            st.session_state.proyectos.at[idx_p, 'Ubicación'] = n_ubi_final
+            st.session_state.proyectos.at[idx_p, 'Estado'] = n_est
+            st.session_state.proyectos.at[idx_p, 'Tipo_Proyecto'] = n_tipo
+            st.session_state.proyectos.at[idx_p, 'Inicio'] = d_i.strftime('%Y-%m-%d')
+            st.session_state.proyectos.at[idx_p, 'Fin'] = d_f.strftime('%Y-%m-%d')
+            st.session_state.proyectos.at[idx_p, 'Link_Drive'] = n_drive.strip()
+            clear_base_dfs()
+            st.toast(f"Ficha de '{n_nom}' actualizada.", icon="✅")
+            st.rerun()
+
+
+if hasattr(st, "dialog"):
+    @st.dialog("⚙️ Editar Ficha del Proyecto", width="large")
+    def _abrir_dialog_editar_ficha(proy_name, idx_p, exist_divs, exist_ubis, tipos_cat, fecha_hoy):
+        _render_editar_ficha_body(proy_name, idx_p, exist_divs, exist_ubis, tipos_cat, fecha_hoy)
+
+    @st.dialog("💬 Notas del Proyecto", width="large")
+    def _abrir_dialog_notas_proyecto(proy_name, lista_socios):
+        st.markdown(f"##### 🏛️ {proy_name}")
+        render_chat_notas_proyecto(proy_name, lista_socios, key_prefix="dlg_card")
+else:
+    _abrir_dialog_editar_ficha = None
+    _abrir_dialog_notas_proyecto = None
 
 
 def _render_tab_portafolio(exist_divs, exist_ubis, lista_socios, fecha_hoy):
@@ -444,7 +519,7 @@ def _render_tab_portafolio(exist_divs, exist_ubis, lista_socios, fecha_hoy):
                             st.session_state.fases = pd.concat([st.session_state.fases, nuevas_fases], ignore_index=True)
 
                         clear_base_dfs()
-                        st.success(f"Proyecto '{pn}' creado exitosamente.")
+                        st.toast(f"Proyecto '{pn}' creado exitosamente.", icon="🏛️")
                         st.rerun()
 
     with col_search:
@@ -467,205 +542,193 @@ def _render_tab_portafolio(exist_divs, exist_ubis, lista_socios, fecha_hoy):
 
     divisiones = sorted(list(set([d for d in p_vis['Division'].dropna().unique().tolist() if d])))
 
-    # Pestañas de carpetas: la primera muestra TODOS los proyectos activos juntos
-    tab_labels = [f"🗂️ TODOS LOS PROYECTOS ({len(p_vis)})"] + [
-        f"📁 {d.upper()} ({len(p_vis[p_vis['Division'] == d])})" for d in divisiones
-    ]
-    tab_keys = ["__ALL__"] + divisiones
-    tabs_div = st.tabs(tab_labels)
+    # Selector de carpetas ágil tipo pills (evita renderizar todos los proyectos duplicados en pestañas ocultas)
+    folder_opts = ["__ALL__"] + divisiones
+    folder_counts = {"__ALL__": len(p_vis)}
+    for d in divisiones:
+        folder_counts[d] = int((p_vis['Division'] == d).sum())
 
-    for t_div, d_key in zip(tabs_div, tab_keys):
-        with t_div:
-            p_div = p_vis if d_key == "__ALL__" else p_vis[p_vis['Division'] == d_key]
-            if p_div.empty:
-                st.info("No hay proyectos activos que coincidan con este filtro.")
+    def _fmt_folder_pill(d_k: str) -> str:
+        if d_k == "__ALL__":
+            return f"🗂️ Todos ({folder_counts['__ALL__']})"
+        return f"📁 {d_k} ({folder_counts.get(d_k, 0)})"
+
+    if len(folder_opts) > 1:
+        if hasattr(st, "pills"):
+            sel_div_val = st.pills(
+                "Carpeta de proyectos",
+                options=folder_opts,
+                default="__ALL__",
+                format_func=_fmt_folder_pill,
+                key="portafolio_carpeta_pill",
+                label_visibility="collapsed",
+            )
+            d_key = sel_div_val if sel_div_val in folder_opts else "__ALL__"
+        else:
+            d_key = st.radio(
+                "Carpeta de proyectos",
+                options=folder_opts,
+                format_func=_fmt_folder_pill,
+                horizontal=True,
+                key="portafolio_carpeta_radio",
+                label_visibility="collapsed",
+            )
+    else:
+        d_key = "__ALL__"
+
+    p_div = p_vis if d_key == "__ALL__" else p_vis[p_vis['Division'] == d_key]
+    if p_div.empty:
+        _render_empty_state(
+            "🏛️",
+            "No hay proyectos activos con este filtro",
+            "Ajusta la búsqueda, el año o la ubicación para ver más proyectos del portafolio.",
+        )
+    else:
+        # Pre-agrupar tareas por proyecto para evitar N escaneos completos del DataFrame
+        df_tasks_all = st.session_state.get('tasks')
+        tasks_by_proy = {}
+        if isinstance(df_tasks_all, pd.DataFrame) and not df_tasks_all.empty and 'Proyecto' in df_tasks_all.columns:
+            for p_k_t, grp_t in df_tasks_all.groupby('Proyecto', sort=False):
+                tasks_by_proy[p_k_t] = grp_t
+
+        for est in STATUS_PROYECTOS:
+            est_clean = est.split(" ", 1)[-1] if " " in est else est
+            p_est = p_div[p_div['Estado'].astype(str).str.contains(est_clean, case=False, na=False)]
+
+            if p_est.empty:
                 continue
 
-            indices_mostrados = set()
+            col_st = "#D98A2B" if "Planificación" in est else ("#4A7C59" if "Completado" in est else "#C85A32")
 
-            for est in STATUS_PROYECTOS:
-                est_clean = est.split(" ", 1)[-1] if " " in est else est
-                p_est = p_div[p_div['Estado'].astype(str).str.contains(est_clean, case=False, na=False)]
+            state_key = f"est_open_{est_clean}"
+            if state_key not in st.session_state:
+                st.session_state[state_key] = True
+            is_open = st.session_state[state_key]
 
-                if p_est.empty:
-                    continue
+            flecha = "▲" if is_open else "▼"
+            label_header = f"{flecha}   ESTADO: {est.upper()} ({len(p_est)})"
 
-                indices_mostrados.update(p_est.index.tolist())
-                col_st = "#D98A2B" if "Planificación" in est else ("#4A7C59" if "Completado" in est else "#C85A32")
+            d_slug = re.sub(r'[^a-zA-Z0-9_]', '_', str(d_key))
+            est_slug = est_clean.replace(" ", "_").replace("ó", "o").replace("í", "i").replace("á", "a")
+            btn_key = f"btn_est_{d_slug}_{est_slug}"
 
-                state_key = f"est_open_{est_clean}"
-                if state_key not in st.session_state:
-                    st.session_state[state_key] = True
-                is_open = st.session_state[state_key]
+            c_est_col, _ = st.columns([1.4, 4.6])
+            with c_est_col:
+                if st.button(label_header, key=btn_key, use_container_width=True, help="Click para ocultar o desplegar esta sección"):
+                    st.session_state[state_key] = not is_open
+                    st.rerun()
 
-                flecha = "▲" if is_open else "▼"
-                label_header = f"{flecha}   ESTADO: {est.upper()} ({len(p_est)})"
+            if not is_open:
+                continue
 
-                d_slug = re.sub(r'[^a-zA-Z0-9_]', '_', str(d_key))
-                est_slug = est_clean.replace(" ", "_").replace("ó", "o").replace("í", "i").replace("á", "a")
-                btn_key = f"btn_est_{d_slug}_{est_slug}"
+            for idx_p, proy in p_est.iterrows():
+                p_nom = proy['Nombre']
+                ukey = f"{d_slug}_{idx_p}"
 
-                c_est_col, _ = st.columns([1.25, 4.75])
-                with c_est_col:
-                    if st.button(label_header, key=btn_key, use_container_width=True, help="Click para ocultar o desplegar esta sección"):
-                        st.session_state[state_key] = not is_open
-                        st.rerun()
+                # Analizar tareas en proceso y widget inteligente de alertas (usando subset pre-agrupado)
+                info_t = analizar_tareas_proyecto(tasks_by_proy.get(p_nom), p_nom, fecha_hoy)
+                pct_avance_tareas = int((info_t['completadas'] / info_t['total']) * 100) if info_t['total'] > 0 else 0
 
-                if not is_open:
-                    continue
+                cli_val = safe_str(proy.get('Cliente', ''))
+                cli_str = f" · Cliente: {cli_val}" if cli_val else ""
+                div_val = safe_str(proy.get('Division', 'General'))
+                tipo_val = safe_str(proy.get('Tipo_Proyecto', 'Diseño'))
+                barra_avance = _generar_barra_avance(pct_avance_tareas, 10)
+                tit_expander = f"🏛️ **{p_nom.upper()}**{cli_str}  ·  📁 {div_val} · {tipo_val}  ·  Líder: {proy.get('Encargado', 'N/A')}  `{barra_avance}`"
 
-                for idx_p, proy in p_est.iterrows():
-                    p_nom = proy['Nombre']
-                    ukey = f"{d_key}_{idx_p}"
+                with st.expander(tit_expander, expanded=es_proy_unico):
+                    ppto_p = safe_float(proy.get('Presupuesto', 0))
+                    hon_p = safe_float(proy.get('Honorarios_Diseno', 0))
+                    ubi_p = html_lib.escape(safe_str(proy.get('Ubicación', 'Lima')))
+                    ini_p = format_date(proy.get('Inicio'))
+                    fin_p = format_date(proy.get('Fin'))
+                    est_disp = html_lib.escape(safe_str(proy.get('Estado', '')) or est)
 
-                    # Calcular avance de etapas de diseño activas
-                    pct_avance = 0
-                    fase_actual_str = "Sin etapas de diseño"
-                    fases_activas_proy = []
-                    if 'fases' in st.session_state and not st.session_state.fases.empty:
-                        f_p = st.session_state.fases[st.session_state.fases['Proyecto'] == p_nom].sort_values(by='Orden')
-                        if not f_p.empty:
-                            fases_activas_proy = f_p['Fase'].tolist()
-                            ok_cnt = len(f_p[f_p['Aprobado_Cliente'].apply(to_bool) | (f_p['Estado'].astype(str).str.contains('Aprob', case=False))])
-                            pct_avance = int(ok_cnt / len(f_p) * 100)
-                            en_curso = f_p[~(f_p['Aprobado_Cliente'].apply(to_bool) | (f_p['Estado'].astype(str).str.contains('Aprob', case=False)))]
-                            fase_actual_str = en_curso.iloc[0]['Fase'] if not en_curso.empty else f_p.iloc[-1]['Fase']
+                    pills_html = "".join(
+                        f"<span style='background:#FFFFFF; border:1px solid #DFD9CE; border-radius:999px; padding:2px 9px; font-size:11px; color:#262320; font-weight:600;'>{pill}</span>"
+                        for pill in info_t.get("pills_extra", [])
+                    )
+                    pills_wrap = f"<div style='display:flex; flex-wrap:wrap; gap:6px; margin-top:4px;'>{pills_html}</div>" if pills_html else ""
 
-                    # Analizar tareas en proceso y widget inteligente de alertas (Foto 2)
-                    info_t = analizar_tareas_proyecto(st.session_state.get('tasks'), p_nom, fecha_hoy)
+                    # Ficha resumen ejecutiva del proyecto con barra de avance fluida y monitor inteligente
+                    summary_html = (
+                        f"<div style='background:linear-gradient(180deg, #FFFFFF 0%, #FAF8F5 100%); border:1px solid #DFD9CE; border-left:4px solid {col_st}; border-radius:10px; padding:14px 16px; margin-bottom:14px; box-shadow:0 2px 8px rgba(38,35,32,0.03);'>"
+                        f"<div style='display:grid; grid-template-columns:repeat(auto-fit, minmax(145px, 1fr)); gap:12px; font-size:12.5px;'>"
+                        f"<div><span style='color:#8C8277; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.05em;'>Ubicación</span><br><b style='color:#262320;'>{ubi_p}</b></div>"
+                        f"<div><span style='color:#8C8277; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.05em;'>Cronograma</span><br><b style='color:#262320;'>{ini_p} → {fin_p}</b></div>"
+                        f"<div><span style='color:#8C8277; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.05em;'>Estado de Proyecto</span><br><b style='color:{col_st};'>{est_disp}</b></div>"
+                        f"<div><span style='color:#8C8277; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.05em;'>Tareas en Proceso</span><br><b style='color:#262320; font-family:\"JetBrains Mono\", monospace;'>{info_t['en_proceso']} en proceso</b> <span style='color:#6E665E; font-size:11px;'>({info_t['completadas']}/{info_t['total']} listas)</span></div>"
+                        f"<div><span style='color:#8C8277; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.05em;'>Ppto. Contrato</span><br><b style='color:#262320; font-family:\"JetBrains Mono\", monospace;'>{format_currency(ppto_p)}</b></div>"
+                        f"<div><span style='color:#8C8277; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.05em;'>Honorarios Diseño</span><br><b style='color:#4A7C59; font-family:\"JetBrains Mono\", monospace;'>{format_currency(hon_p)}</b></div>"
+                        f"</div>"
+                        f"<div class='cota-progress-track'>"
+                        f"<div class='cota-progress-fill' style='background:{col_st}; width:{pct_avance_tareas}%;'></div>"
+                        f"</div>"
+                        f"<div style='margin-top:10px; background:{info_t['widget_bg']}; border:1px solid #E5DFD5; border-left:3.5px solid {info_t['widget_color']}; border-radius:8px; padding:8px 12px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;'>"
+                        f"<div>"
+                        f"<span style='font-family:\"JetBrains Mono\", monospace; font-size:10.5px; font-weight:700; color:{info_t['widget_color']}; background:#FFFFFF; border:1px solid {info_t['widget_color']}; border-radius:5px; padding:1px 7px; margin-right:8px;'>{info_t['widget_badge']}</span>"
+                        f"<b style='color:#262320; font-size:12.5px;'>{info_t['widget_titulo']}</b> "
+                        f"<span style='color:#6E665E; font-size:12px;'>— {info_t['widget_detalle']}</span>"
+                        f"</div>"
+                        f"{pills_wrap}"
+                        f"</div>"
+                        f"</div>"
+                    )
+                    st.markdown(summary_html, unsafe_allow_html=True)
 
-                    # % de avance basado exclusivamente en tareas (completadas / totales)
-                    pct_avance_tareas = int((info_t['completadas'] / info_t['total']) * 100) if info_t['total'] > 0 else 0
+                    c_btn1, c_btn2, c_btn_fases, c_btn3, c_btn4 = st.columns([2.5, 2, 2.2, 2, 2])
 
-                    cli_val = safe_str(proy.get('Cliente', ''))
-                    cli_str = f" · Cliente: {cli_val}" if cli_val else ""
-                    div_val = safe_str(proy.get('Division', 'General'))
-                    tipo_val = safe_str(proy.get('Tipo_Proyecto', 'Diseño'))
-                    barra_avance = _generar_barra_avance(pct_avance_tareas, 10)
-                    tit_expander = f"🏛️ **{p_nom.upper()}**{cli_str}  ·  📁 {div_val} · {tipo_val}  ·  Líder: {proy.get('Encargado', 'N/A')}  `{barra_avance}`"
+                    with c_btn1:
+                        if st.button("ABRIR PROYECTO →", key=f"open_proy_{ukey}", type="primary", use_container_width=True):
+                            st.session_state.proy_activo = p_nom
+                            st.session_state.vista_actual = 'proyecto'
+                            clear_base_dfs()
+                            st.rerun()
 
-                    with st.expander(tit_expander, expanded=es_proy_unico):
-                        ppto_p = safe_float(proy.get('Presupuesto', 0))
-                        hon_p = safe_float(proy.get('Honorarios_Diseno', 0))
-                        ubi_p = safe_str(proy.get('Ubicación', 'Lima'))
-                        ini_p = format_date(proy.get('Inicio'))
-                        fin_p = format_date(proy.get('Fin'))
-
-                        pills_html = "".join(
-                            f"<span style='background:#FFFFFF; border:1px solid #DFD9CE; border-radius:4px; padding:2px 8px; font-size:11px; color:#262320; font-weight:500;'>{pill}</span>"
-                            for pill in info_t.get("pills_extra", [])
-                        )
-                        pills_wrap = f"<div style='display:flex; flex-wrap:wrap; gap:6px; margin-top:4px;'>{pills_html}</div>" if pills_html else ""
-
-                        # Ficha resumen ejecutiva del proyecto con conteo de tareas en proceso y widget inteligente
-                        summary_html = (
-                            f"<div style='border-left: 4px solid {col_st}; background: #FAF8F5; border: 1px solid #DFD9CE; border-left-width: 4px; border-left-color: {col_st}; border-radius: 8px; padding: 14px 16px; margin-bottom: 14px;'>"
-                            f"<div style='display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; font-size: 12.5px;'>"
-                            f"<div><span style='color:#6E665E; font-size:11px; text-transform:uppercase;'>Ubicación</span><br><b style='color:#262320;'>{ubi_p}</b></div>"
-                            f"<div><span style='color:#6E665E; font-size:11px; text-transform:uppercase;'>Cronograma</span><br><b style='color:#262320;'>{ini_p} → {fin_p}</b></div>"
-                            f"<div><span style='color:#6E665E; font-size:11px; text-transform:uppercase;'>Estado de Proyecto</span><br><b style='color:{col_st};'>{safe_str(proy.get('Estado', '')) or est}</b></div>"
-                            f"<div><span style='color:#6E665E; font-size:11px; text-transform:uppercase;'>Tareas en Proceso</span><br><b style='color:#262320; font-family:monospace;'>{info_t['en_proceso']} en proceso</b> <span style='color:#6E665E; font-size:11px;'>({info_t['completadas']}/{info_t['total']} listas)</span></div>"
-                            f"<div><span style='color:#6E665E; font-size:11px; text-transform:uppercase;'>Ppto. Contrato</span><br><b style='color:#262320; font-family:monospace;'>{format_currency(ppto_p)}</b></div>"
-                            f"<div><span style='color:#6E665E; font-size:11px; text-transform:uppercase;'>Honorarios Diseño</span><br><b style='color:#4A7C59; font-family:monospace;'>{format_currency(hon_p)}</b></div>"
-                            f"</div>"
-                            f"<div style='margin-top: 10px; background: #EFECE6; border-radius: 4px; height: 6px; overflow: hidden;'>"
-                            f"<div style='background: {col_st}; width: {pct_avance_tareas}%; height: 100%;'></div>"
-                            f"</div>"
-                            f"<div style='margin-top: 10px; background: {info_t['widget_bg']}; border: 1px solid #DFD9CE; border-left: 3px solid {info_t['widget_color']}; border-radius: 6px; padding: 8px 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;'>"
-                            f"<div>"
-                            f"<span style='font-family:monospace; font-size:10.5px; font-weight:700; color:{info_t['widget_color']}; background:#FFFFFF; border:1px solid {info_t['widget_color']}; border-radius:4px; padding:1px 6px; margin-right:8px;'>{info_t['widget_badge']}</span>"
-                            f"<b style='color:#262320; font-size:12.5px;'>{info_t['widget_titulo']}</b> "
-                            f"<span style='color:#6E665E; font-size:12px;'>— {info_t['widget_detalle']}</span>"
-                            f"</div>"
-                            f"{pills_wrap}"
-                            f"</div>"
-                            f"</div>"
-                        )
-                        st.markdown(summary_html, unsafe_allow_html=True)
-
-                        c_btn1, c_btn2, c_btn_fases, c_btn3, c_btn4 = st.columns([2.5, 2, 2.2, 2, 2])
-
-                        with c_btn1:
-                            if st.button("ABRIR PROYECTO →", key=f"open_proy_{ukey}", type="primary", use_container_width=True):
-                                st.session_state.proy_activo = p_nom
-                                st.session_state.vista_actual = 'proyecto'
-                                clear_base_dfs()
-                                st.rerun()
-
-                        with c_btn2:
+                    with c_btn2:
+                        if _abrir_dialog_editar_ficha is not None:
+                            if st.button("⚙️ EDITAR FICHA", key=f"btn_edit_ficha_{ukey}", use_container_width=True):
+                                _abrir_dialog_editar_ficha(p_nom, idx_p, exist_divs, exist_ubis, tipos_cat, fecha_hoy)
+                        else:
                             with st.popover("⚙️ EDITAR FICHA", use_container_width=True):
-                                with st.form(f"edit_params_{ukey}"):
-                                    n_nom = st.text_input("Nombre", value=p_nom)
-                                    n_cli = st.text_input("Cliente", value=safe_str(proy.get('Cliente', '')))
-                                    n_div = st.selectbox("Carpeta", exist_divs, index=exist_divs.index(proy.get('Division', 'General')) if proy.get('Division', 'General') in exist_divs else 0)
-                                    opciones_ubi_ed = exist_ubis + ["+ Agregar Ubicación"]
-                                    idx_ubi_ed = exist_ubis.index(proy.get('Ubicación', 'Lima')) if proy.get('Ubicación', 'Lima') in exist_ubis else 0
-                                    n_ubi_sel = st.selectbox("Ubicación", opciones_ubi_ed, index=idx_ubi_ed)
-                                    n_ubi_new = st.text_input("Nueva Ubicación (opcional)", placeholder="").strip()
-                                    n_est = st.selectbox("Estado", STATUS_PROYECTOS, index=STATUS_PROYECTOS.index(proy.get('Estado')) if proy.get('Estado') in STATUS_PROYECTOS else 0)
-                                    n_tipo = st.selectbox("Tipo", tipos_cat, index=tipos_cat.index(proy.get('Tipo_Proyecto')) if proy.get('Tipo_Proyecto') in tipos_cat else 0)
-                                    col_d1, col_d2 = st.columns(2)
-                                    d_i = col_d1.date_input("Inicio", value=parse_date(proy.get('Inicio')) or fecha_hoy)
-                                    d_f = col_d2.date_input("Fin", value=parse_date(proy.get('Fin')) or fecha_hoy)
-                                    n_drive = st.text_input("Presentación Drive / Slides (URL)", value=safe_str(proy.get('Link_Drive', '')))
-                                    st.caption("💡 El presupuesto total, utilidades, gastos generales y honorarios se administran en **03. PRESUPUESTO**.")
+                                _render_editar_ficha_body(p_nom, idx_p, exist_divs, exist_ubis, tipos_cat, fecha_hoy)
 
-                                    if st.form_submit_button("ACTUALIZAR DATOS"):
-                                        if n_nom != p_nom:
-                                             renombrar_proyecto(p_nom, n_nom)
-                                        if n_ubi_new:
-                                            agregar_item_catalogo_estudio("ubicaciones", n_ubi_new)
-                                            n_ubi_final = n_ubi_new
-                                        else:
-                                            n_ubi_final = proy.get('Ubicación', 'Lima') if n_ubi_sel == "+ Agregar Ubicación" else n_ubi_sel
+                    with c_btn_fases:
+                        with st.popover("📌 ESTADO DE PROYECTO", use_container_width=True):
+                            est_actual_card = safe_str(proy.get("Estado", "")) or est
+                            st.markdown("##### 📌 Estado del Proyecto")
+                            st.caption(f"Actual: **{est_actual_card}**")
+                            for idx_opt_e, est_opt in enumerate(STATUS_PROYECTOS):
+                                es_act_est = (est_opt == est_actual_card)
+                                lbl_opt = f"{'✅ ' if es_act_est else ''}{est_opt}"
+                                if st.button(
+                                    lbl_opt,
+                                    key=f"btn_quick_est_{ukey}_{idx_opt_e}",
+                                    type="primary" if es_act_est else "secondary",
+                                    use_container_width=True,
+                                    disabled=es_act_est,
+                                ):
+                                    st.session_state.proyectos.at[idx_p, "Estado"] = est_opt
+                                    clear_base_dfs()
+                                    st.toast(f"Estado de '{p_nom}' cambiado a {est_opt}.", icon="📌")
+                                    st.rerun()
 
-                                        st.session_state.proyectos.at[idx_p, 'Nombre'] = n_nom
-                                        st.session_state.proyectos.at[idx_p, 'Cliente'] = n_cli
-                                        st.session_state.proyectos.at[idx_p, 'Division'] = n_div
-                                        st.session_state.proyectos.at[idx_p, 'Ubicación'] = n_ubi_final
-                                        st.session_state.proyectos.at[idx_p, 'Estado'] = n_est
-                                        st.session_state.proyectos.at[idx_p, 'Tipo_Proyecto'] = n_tipo
-                                        st.session_state.proyectos.at[idx_p, 'Inicio'] = d_i.strftime('%Y-%m-%d')
-                                        st.session_state.proyectos.at[idx_p, 'Fin'] = d_f.strftime('%Y-%m-%d')
-                                        st.session_state.proyectos.at[idx_p, 'Link_Drive'] = n_drive.strip()
-                                        clear_base_dfs()
-                                        st.success("Datos actualizados correctamente.")
-                                        st.rerun()
-
-
-                        with c_btn_fases:
-                            with st.popover("📌 ESTADO DE PROYECTO", use_container_width=True):
-                                est_actual_card = safe_str(proy.get("Estado", "")) or est
-                                st.markdown("##### 📌 Estado del Proyecto")
-                                st.caption(f"Actual: **{est_actual_card}**")
-                                for idx_opt_e, est_opt in enumerate(STATUS_PROYECTOS):
-                                    es_act_est = (est_opt == est_actual_card)
-                                    lbl_opt = f"{'✅ ' if es_act_est else ''}{est_opt}"
-                                    if st.button(
-                                        lbl_opt,
-                                        key=f"btn_quick_est_{ukey}_{idx_opt_e}",
-                                        type="primary" if es_act_est else "secondary",
-                                        use_container_width=True,
-                                        disabled=es_act_est,
-                                    ):
-                                        st.session_state.proyectos.at[idx_p, "Estado"] = est_opt
-                                        clear_base_dfs()
-                                        st.rerun()
-
-
-
-
-                        with c_btn3:
-                            notas_chat_card = obtener_notas_chat_proyecto(p_nom)
+                    with c_btn3:
+                        notas_chat_card = obtener_notas_chat_proyecto(p_nom)
+                        if _abrir_dialog_notas_proyecto is not None:
+                            if st.button(f"💬 NOTAS ({len(notas_chat_card)})", key=f"btn_notas_dlg_{ukey}", use_container_width=True):
+                                _abrir_dialog_notas_proyecto(p_nom, lista_socios)
+                        else:
                             with st.popover(f"💬 NOTAS ({len(notas_chat_card)})", use_container_width=True):
                                 st.markdown(f"##### 💬 Notas del Proyecto: {p_nom}")
                                 render_chat_notas_proyecto(p_nom, lista_socios, key_prefix=f"card_{ukey}")
 
-                        with c_btn4:
-                            if st.button("📦 ARCHIVAR", key=f"arch_{ukey}", use_container_width=True):
-                                st.session_state.proyectos.at[idx_p, 'Archivado'] = True
-                                clear_base_dfs()
-                                st.rerun()
+                    with c_btn4:
+                        if st.button("📦 ARCHIVAR", key=f"arch_{ukey}", use_container_width=True):
+                            st.session_state.proyectos.at[idx_p, 'Archivado'] = True
+                            clear_base_dfs()
+                            st.toast(f"Proyecto '{p_nom}' movido al archivo.", icon="📦")
+                            st.rerun()
 
 
 def _render_tab_contratistas(fecha_hoy, df_hoy):
@@ -715,27 +778,32 @@ def _render_tab_contratistas(fecha_hoy, df_hoy):
                             st.success(f"Contratista '{nc_nom}' registrado.")
                             st.rerun()
 
-        df_tasks_act = st.session_state.tasks.copy()
-        df_tasks_act['Inicio_DT'] = df_tasks_act['Inicio'].apply(lambda x: pd.to_datetime(parse_date(x)))
-        df_tasks_act['Fin_DT'] = df_tasks_act['Fin'].apply(lambda x: pd.to_datetime(parse_date(x)))
-        df_tasks_act = df_tasks_act.dropna(subset=['Inicio_DT', 'Fin_DT'])
+        df_tasks_act = st.session_state.tasks
+        if not df_tasks_act.empty:
+            _ini_dt = pd.to_datetime(df_tasks_act['Inicio'].apply(parse_date), errors='coerce')
+            _fin_dt = pd.to_datetime(df_tasks_act['Fin'].apply(parse_date), errors='coerce')
+            _valid_m = _ini_dt.notna() & _fin_dt.notna()
+            df_tasks_act = df_tasks_act.loc[_valid_m, ['Contratista', 'Proyecto']].copy()
+            df_tasks_act['Inicio_D'] = _ini_dt[_valid_m].dt.date
+            df_tasks_act['Fin_D'] = _fin_dt[_valid_m].dt.date
+        else:
+            df_tasks_act = pd.DataFrame(columns=['Contratista', 'Proyecto', 'Inicio_D', 'Fin_D'])
 
         estado_din = {}
         carga_din = {}
-
-        for _, m_row in st.session_state.maestro.iterrows():
-            n_c = m_row['ID_Contratista']
-            t_c = df_tasks_act[df_tasks_act['Contratista'] == n_c]
-            en_obra = t_c[(t_c['Inicio_DT'].dt.date <= fecha_hoy) & (t_c['Fin_DT'].dt.date >= fecha_hoy)]
-            if not en_obra.empty:
-                fecha_hasta = en_obra['Fin_DT'].max().date()
-                estado_din[n_c] = f"🔵 En Obra Hoy (hasta {fecha_hasta.strftime('%d/%m/%Y')})"
-            else:
-                estado_din[n_c] = "🟢 Disponible"
-
-            t_7d = t_c[(t_c['Inicio_DT'].dt.date <= fecha_hoy + datetime.timedelta(days=7)) & (t_c['Fin_DT'].dt.date >= fecha_hoy)]
-            frentes = t_7d['Proyecto'].nunique()
-            carga_din[n_c] = "Libre" if frentes == 0 else ("Carga Óptima (1 Obra)" if frentes == 1 else f"Alta Carga ({frentes} Obras)")
+        _lim_7d_c = fecha_hoy + datetime.timedelta(days=7)
+        if not df_tasks_act.empty:
+            for n_c, t_c in df_tasks_act.groupby('Contratista', sort=False):
+                en_obra = t_c[(t_c['Inicio_D'] <= fecha_hoy) & (t_c['Fin_D'] >= fecha_hoy)]
+                if not en_obra.empty:
+                    fecha_hasta = en_obra['Fin_D'].max()
+                    estado_din[n_c] = f"🔵 En Obra Hoy (hasta {fecha_hasta.strftime('%d/%m/%Y')})"
+                t_7d = t_c[(t_c['Inicio_D'] <= _lim_7d_c) & (t_c['Fin_D'] >= fecha_hoy)]
+                frentes = int(t_7d['Proyecto'].nunique())
+                if frentes == 1:
+                    carga_din[n_c] = "Carga Óptima (1 Obra)"
+                elif frentes > 1:
+                    carga_din[n_c] = f"Alta Carga ({frentes} Obras)"
 
         df_m = st.session_state.maestro.copy()
         df_m['Estatus'] = df_m['ID_Contratista'].map(estado_din).fillna("🟢 Disponible")
@@ -1506,19 +1574,20 @@ def _render_tab_operativo_diario(lista_socios, fecha_hoy, conn, sheet_url, nube_
                 pendientes_mostrados += 1
                 ci, cb = st.columns([8, 2])
                 ci.markdown(
-                    f"<div style='background:#FFFFFF; padding:10px 12px; border:1px solid #DFD9CE; border-left:3px solid #C85A32; border-radius:6px; margin-bottom:6px;'>"
-                    f"<b style='color:#6E665E; font-size:11px; text-transform:uppercase;'>[{row.get('Categoria', 'Tarea')}]</b> "
-                    f"<span style='color:#262320; font-weight:500;'>{row.get('Tarea', '')}</span><br>"
-                    f"<small style='color:#C85A32; font-family:monospace; font-weight:600;'>RESP: {row.get('Responsable', '').upper()}  |  PRY: {row.get('Proyecto', '')}</small></div>",
+                    f"<div class='cota-operativo-card' style='border-left-color:#C85A32;'>"
+                    f"<b style='color:#6E665E; font-size:10.5px; text-transform:uppercase; letter-spacing:0.04em;'>[{html_lib.escape(safe_str(row.get('Categoria', 'Tarea')))}]</b> "
+                    f"<span style='color:#262320; font-weight:600;'>{html_lib.escape(safe_str(row.get('Tarea', '')))}</span><br>"
+                    f"<small style='color:#C85A32; font-family:\"JetBrains Mono\", monospace; font-weight:600; font-size:11px;'>RESP: {html_lib.escape(safe_str(row.get('Responsable', '')).upper())}  |  PRY: {html_lib.escape(safe_str(row.get('Proyecto', '')))}</small></div>",
                     unsafe_allow_html=True
                 )
                 if cb.button("✓ LISTO", key=f"todo_done_{row.get('ID', i)}", use_container_width=True):
                     st.session_state.todo_list = st.session_state.todo_list.drop(i).reset_index(drop=True)
                     guardar_tabla(conn, sheet_url, nube_ok, st.session_state.todo_list, 'logistica')
+                    st.toast("Requerimiento completado.", icon="✅")
                     st.rerun()
 
         if pendientes_mostrados == 0:
-            st.info("No hay requerimientos pendientes en la agenda del estudio.")
+            _render_empty_state("✨", "Agenda al día", "No hay requerimientos pendientes en el estudio.")
 
     with co2:
         st.markdown("#### 🔨 EN EJECUCIÓN (HOY)")
@@ -1531,17 +1600,18 @@ def _render_tab_operativo_diario(lista_socios, fecha_hoy, conn, sheet_url, nube_
             t_hoy = df_tasks_act[(df_tasks_act['Inicio_DT'].dt.date <= fecha_hoy) & (df_tasks_act['Fin_DT'].dt.date >= fecha_hoy)]
             if not t_hoy.empty:
                 for p_n in t_hoy['Proyecto'].unique():
-                    st.markdown(f"<div style='color:#C85A32; font-weight:700; font-size:12px; margin-top:10px; text-transform:uppercase;'>■ {p_n}</div>", unsafe_allow_html=True)
+                    st.markdown(f"<div style='color:#C85A32; font-weight:700; font-size:12px; margin-top:10px; text-transform:uppercase; letter-spacing:0.04em;'>■ {html_lib.escape(safe_str(p_n))}</div>", unsafe_allow_html=True)
                     for _, t in t_hoy[t_hoy['Proyecto'] == p_n].iterrows():
                         st.markdown(
-                            f"<div style='border-left: 3px solid #4A7C59; background:#FFFFFF; border:1px solid #DFD9CE; border-left-width:3px; border-left-color:#4A7C59; border-radius:6px; padding:8px 10px; margin-bottom:6px;'>"
-                            f"<b style='color:#262320;'>{t.get('Tarea', '')}</b><br><small style='color:#6E665E;'>Especialista: {t.get('Contratista', 'Sin asignar')}</small></div>",
+                            f"<div class='cota-operativo-card' style='border-left-color:#4A7C59;'>"
+                            f"<b style='color:#262320; font-size:13px;'>{html_lib.escape(safe_str(t.get('Tarea', '')))}</b><br>"
+                            f"<small style='color:#6E665E;'>👷 {html_lib.escape(safe_str(t.get('Contratista', 'Sin asignar')) or 'Sin asignar')}</small></div>",
                             unsafe_allow_html=True
                         )
             else:
-                st.info("No hay partidas de obra programadas para hoy.")
+                _render_empty_state("🔨", "Sin partidas hoy", "No hay partidas de obra programadas para hoy.")
         else:
-            st.info("Sin tareas registradas.")
+            _render_empty_state("🔨", "Sin tareas registradas", "Agrega tareas en tus proyectos activos.")
 
     with co3:
         st.markdown("#### 📅 PRÓXIMOS ARRANQUES (7 DÍAS)")
@@ -1550,15 +1620,16 @@ def _render_tab_operativo_diario(lista_socios, fecha_hoy, conn, sheet_url, nube_
             t_7 = df_tasks_act[(df_tasks_act['Inicio_DT'].dt.date > fecha_hoy) & (df_tasks_act['Inicio_DT'].dt.date <= lim_7d)].sort_values('Inicio_DT')
             if not t_7.empty:
                 for p_n in t_7['Proyecto'].unique():
-                    st.markdown(f"<div style='color:#D98A2B; font-weight:700; font-size:12px; margin-top:10px; text-transform:uppercase;'>■ {p_n}</div>", unsafe_allow_html=True)
+                    st.markdown(f"<div style='color:#D98A2B; font-weight:700; font-size:12px; margin-top:10px; text-transform:uppercase; letter-spacing:0.04em;'>■ {html_lib.escape(safe_str(p_n))}</div>", unsafe_allow_html=True)
                     for _, t in t_7[t_7['Proyecto'] == p_n].iterrows():
                         st.markdown(
-                            f"<div style='border-left: 3px solid #D98A2B; background:#FFFFFF; border:1px solid #DFD9CE; border-left-width:3px; border-left-color:#D98A2B; border-radius:6px; padding:8px 10px; margin-bottom:6px;'>"
-                            f"<b style='color:#262320;'>{t.get('Tarea', '')}</b><br><small style='color:#6E665E;'>Arranca: {t['Inicio_DT'].strftime('%d %b')}  |  CTR: {t.get('Contratista', 'Sin asignar')}</small></div>",
+                            f"<div class='cota-operativo-card' style='border-left-color:#D98A2B;'>"
+                            f"<b style='color:#262320; font-size:13px;'>{html_lib.escape(safe_str(t.get('Tarea', '')))}</b><br>"
+                            f"<small style='color:#6E665E;'>📅 Arranca: {t['Inicio_DT'].strftime('%d %b')}  |  👷 {html_lib.escape(safe_str(t.get('Contratista', 'Sin asignar')) or 'Sin asignar')}</small></div>",
                             unsafe_allow_html=True
                         )
             else:
-                st.info("Sin arranques en los próximos 7 días.")
+                _render_empty_state("📅", "Semana despejada", "Sin arranques programados en los próximos 7 días.")
 
 
 def _render_tab_calendario(fecha_hoy):
@@ -1566,9 +1637,12 @@ def _render_tab_calendario(fecha_hoy):
     if 'cal_month_offset' not in st.session_state:
         st.session_state.cal_month_offset = 0
 
-    c_n1, c_n2, c_n3 = st.columns([1, 2, 1])
+    c_n1, c_n2, c_hoy, c_n3 = st.columns([1.2, 2.2, 0.8, 1.2])
     if c_n1.button("◀ MES ANTERIOR", use_container_width=True):
         st.session_state.cal_month_offset -= 1
+        st.rerun()
+    if c_hoy.button("HOY", use_container_width=True, disabled=(st.session_state.cal_month_offset == 0)):
+        st.session_state.cal_month_offset = 0
         st.rerun()
     if c_n3.button("SIGUIENTE MES ▶", use_container_width=True):
         st.session_state.cal_month_offset += 1
@@ -1576,13 +1650,12 @@ def _render_tab_calendario(fecha_hoy):
 
     t_d = pd.to_datetime(fecha_hoy) + pd.DateOffset(months=st.session_state.cal_month_offset)
     meses_es = ["", "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]
-    c_n2.markdown(f"<h3 style='text-align:center; color:#C85A32 !important; font-family:monospace; margin:0;'>{meses_es[t_d.month].upper()} {t_d.year}</h3>", unsafe_allow_html=True)
+    c_n2.markdown(f"<h3 style='text-align:center; color:var(--clay-primary, #C85A32) !important; font-family:\"JetBrains Mono\", monospace; margin:4px 0 0 0;'>{meses_es[t_d.month].upper()} {t_d.year}</h3>", unsafe_allow_html=True)
 
     cal = calendar.monthcalendar(t_d.year, t_d.month)
     p_c = {}
     for _, pr_r in st.session_state.proyectos.iterrows():
         raw_col = str(pr_r.get('Color', '#C85A32'))
-        # Reemplazar cian neón antiguo por terracota cálido para legibilidad sobre fondo claro
         if raw_col.upper() in ['#00E5FF', 'NAN', 'NONE', '']:
             raw_col = '#C85A32'
         p_c[pr_r['Nombre']] = raw_col
@@ -1599,19 +1672,24 @@ def _render_tab_calendario(fecha_hoy):
     for w in cal:
         for d in w:
             if d == 0:
-                h_c += "<div class='calendar-cell' style='background:transparent; border:none;'></div>"
+                h_c += "<div class='calendar-cell' style='background:transparent; border:none; box-shadow:none;'></div>"
             else:
                 c_dt = datetime.date(t_d.year, t_d.month, d)
-                cls = "today" if c_dt == fecha_hoy else ""
-                h_c += f"<div class='calendar-cell {cls}'><div class='calendar-cell-date'>{d}</div>"
+                is_today = (c_dt == fecha_hoy)
+                cls = "today" if is_today else ""
+                today_badge = "<span class='cal-today-pill'>HOY</span>" if is_today else ""
+                h_c += f"<div class='calendar-cell {cls}'><div class='calendar-cell-date'><span>{d}</span>{today_badge}</div>"
 
                 if not df_tasks_act.empty:
                     t_day = df_tasks_act[(df_tasks_act['Inicio_Date'] <= c_dt) & (df_tasks_act['Fin_Date'] >= c_dt)]
                     for _, t in t_day.iterrows():
-                        prj = t.get('Proyecto', 'General')
+                        prj = safe_str(t.get('Proyecto', 'General')) or 'General'
+                        tarea_full = safe_str(t.get('Tarea', ''))
+                        ctr_full = safe_str(t.get('Contratista', ''))
                         col_p = p_c.get(prj, '#C85A32')
-                        tarea_txt = f"{prj[:8]}: {t.get('Tarea', '')[:14]}"
-                        h_c += f"<div class='cal-task-item' style='background:{col_p}1A; border-left: 3px solid {col_p}; color:#262320;'>{tarea_txt}</div>"
+                        tip_txt = html_lib.escape(f"{prj} · {tarea_full}" + (f" ({ctr_full})" if ctr_full else ""), quote=True)
+                        tarea_txt = html_lib.escape(f"{prj[:9]}: {tarea_full[:15]}")
+                        h_c += f"<div class='cal-task-item' title='{tip_txt}' style='background:{col_p}1A; border-left:3px solid {col_p}; color:#262320;'>{tarea_txt}</div>"
 
                 h_c += "</div>"
 
@@ -1626,7 +1704,7 @@ def _render_tab_archivo():
 
     df_a = get_proyectos_archivados(st.session_state.proyectos)
     if df_a.empty:
-        st.info("El archivo histórico está vacío.")
+        _render_empty_state("🗄️", "Archivo histórico vacío", "Los proyectos que archives aparecerán aquí y podrás restaurarlos cuando necesites.")
         return
 
     for idx, r in df_a.iterrows():

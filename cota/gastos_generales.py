@@ -757,13 +757,18 @@ def detectar_ingresos_gg_cuadro_pagos(
     pendientes = []
     ya_importados = []
 
+    from cota.cotizacion import _leer_cuadro_pagos_json_rapido
+
     for _, pr in df_proyectos.iterrows():
         if not incluir_archivados and to_bool(pr.get("Archivado", False)):
             continue
         proy_name = safe_str(pr.get("Nombre", "")).strip()
         if not proy_name:
             continue
-        data_cuadro = obtener_cuadro_pagos_semanales_proyecto(proy_name)
+        raw_j = safe_str(pr.get("Pagos_Semanales_JSON", "")).strip()
+        if not raw_j:
+            continue
+        data_cuadro = _leer_cuadro_pagos_json_rapido(proy_name, proy_row=pr.to_dict())
         if not isinstance(data_cuadro, dict):
             continue
         num_sem = int(data_cuadro.get("num_semanas", 5) or 5)

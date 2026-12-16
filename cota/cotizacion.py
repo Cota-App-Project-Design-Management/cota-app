@@ -1555,11 +1555,27 @@ def recalcular_totales_presupuesto_proyecto(
                                 st.session_state.p_info.at[idx_pi_r, "Monto_Pactado"] = float(it["monto_pactado"])
                                 break
     else:
-        parts_proy = st.session_state.partidas[st.session_state.partidas["Proyecto"] == proy_name] if "partidas" in st.session_state else pd.DataFrame()
+        parts_proy = st.session_state.partidas[st.session_state.partidas["Proyecto"] == proy_name] if ("partidas" in st.session_state and isinstance(st.session_state.partidas, pd.DataFrame) and "Proyecto" in st.session_state.partidas.columns) else pd.DataFrame()
+        df_tasks_ss = st.session_state.get("tasks")
+        has_tasks_cols = (
+            isinstance(df_tasks_ss, pd.DataFrame)
+            and not df_tasks_ss.empty
+            and "Proyecto" in df_tasks_ss.columns
+            and "Partida" in df_tasks_ss.columns
+        )
+        df_pinfo_ss = st.session_state.get("p_info")
+        has_pinfo_cols = (
+            isinstance(df_pinfo_ss, pd.DataFrame)
+            and "Proyecto" in df_pinfo_ss.columns
+            and "Nombre_Partida" in df_pinfo_ss.columns
+        )
         for _, p_row in parts_proy.iterrows():
             p_nom = safe_str(p_row["Nombre_Partida"])
-            mask_t = (st.session_state.tasks["Proyecto"] == proy_name) & (st.session_state.tasks["Partida"] == p_nom)
-            df_t_p = st.session_state.tasks[mask_t]
+            if has_tasks_cols:
+                mask_t = (st.session_state.tasks["Proyecto"] == proy_name) & (st.session_state.tasks["Partida"] == p_nom)
+                df_t_p = st.session_state.tasks[mask_t]
+            else:
+                df_t_p = pd.DataFrame()
 
             sub_p = 0.0
             contratistas_p = []
@@ -1582,28 +1598,29 @@ def recalcular_totales_presupuesto_proyecto(
             subtotales_por_partida[p_nom] = sub_p
             subtotal_casco += sub_p
 
-            mask_pi = (st.session_state.p_info["Proyecto"] == proy_name) & (st.session_state.p_info["Nombre_Partida"] == p_nom)
-            contra_str = ", ".join(contratistas_p)
-            if mask_pi.any():
-                if sincronizar_pactado:
-                    st.session_state.p_info.loc[mask_pi, "Monto_Pactado"] = float(sub_p)
-                if contra_str:
-                    st.session_state.p_info.loc[mask_pi, "Contratista"] = contra_str
-            elif sincronizar_pactado:
-                nueva_pi = pd.DataFrame([{
-                    "Proyecto": proy_name,
-                    "Nombre_Partida": p_nom,
-                    "Monto_Pactado": float(sub_p),
-                    "Nivel_Actual": "",
-                    "Contratista": contra_str,
-                    "Inicio": "",
-                    "Fin": "",
-                    "Estado": "🟡 Planificado",
-                    "Etapa": "Construcción",
-                    "Nivel_Inicio": "",
-                    "Nivel_Fin": "",
-                }])
-                st.session_state.p_info = pd.concat([st.session_state.p_info, nueva_pi[COLS_P_INFO]], ignore_index=True)
+            if has_pinfo_cols:
+                mask_pi = (st.session_state.p_info["Proyecto"] == proy_name) & (st.session_state.p_info["Nombre_Partida"] == p_nom)
+                contra_str = ", ".join(contratistas_p)
+                if mask_pi.any():
+                    if sincronizar_pactado:
+                        st.session_state.p_info.loc[mask_pi, "Monto_Pactado"] = float(sub_p)
+                    if contra_str:
+                        st.session_state.p_info.loc[mask_pi, "Contratista"] = contra_str
+                elif sincronizar_pactado:
+                    nueva_pi = pd.DataFrame([{
+                        "Proyecto": proy_name,
+                        "Nombre_Partida": p_nom,
+                        "Monto_Pactado": float(sub_p),
+                        "Nivel_Actual": "",
+                        "Contratista": contra_str,
+                        "Inicio": "",
+                        "Fin": "",
+                        "Estado": "🟡 Planificado",
+                        "Etapa": "Construcción",
+                        "Nivel_Inicio": "",
+                        "Nivel_Fin": "",
+                    }])
+                    st.session_state.p_info = pd.concat([st.session_state.p_info, nueva_pi[COLS_P_INFO]], ignore_index=True)
 
     subtotal_casco = round(subtotal_casco, 2)
 
@@ -4506,6 +4523,8 @@ def _rows_from_input(file_or_df) -> list:
 
     if raw_bytes is None:
         return []
+    if isinstance(raw_bytes, str):
+        raw_bytes = raw_bytes.encode("utf-8")
 
     if filename.endswith(".pdf") or raw_bytes[:4] == b"%PDF":
         return _extraer_filas_presupuesto_desde_pdf_bytes(raw_bytes)
@@ -6369,6 +6388,73 @@ def obtener_pagado_por_partida_proyecto(proy_name: str) -> dict[str, float]:
 
 
 
+def _leer_cuadro_pagos_json_rapido(proy_name: str, proy_row: dict | None = None) -> dict | None:
+    """
+    Lee `Pagos_Semanales_JSON` de un proyecto directamente sin recalcular presupuesto ni sanitizar `tasks`.
+    Retorna un dict ligero con `cols_pago`, `cols_por_pagar`, `tc`, `fila_gestion` y `fila_gg`, o None si no hay JSON.
+    """
+    if not proy_name:
+        return None
+    if proy_row is None:
+        df_p = st.session_state.get("proyectos", pd.DataFrame())
+        if not isinstance(df_p, pd.DataFrame) or df_p.empty or "Nombre" not in df_p.columns:
+            return None
+        m = df_p[df_p["Nombre"] == proy_name]
+        if m.empty:
+            return None
+        proy_row = m.iloc[0].to_dict()
+
+    raw_json = safe_str(proy_row.get("Pagos_Semanales_JSON", "")).strip()
+    if not raw_json or raw_json[0] != "{":
+        return None
+    try:
+        data_g = json.loads(raw_json)
+    except Exception:
+        return None
+    if not isinstance(data_g, dict):
+        return None
+
+    tc_proy = safe_float(proy_row.get("TC_Presupuesto", 3.60), 3.60)
+    if tc_proy <= 0:
+        tc_proy = 3.60
+    tc_val = safe_float(data_g.get("tc", tc_proy), tc_proy)
+    if tc_val <= 0:
+        tc_val = tc_proy
+
+    num_sem = max(1, min(30, int(data_g.get("num_semanas", 5) or 5)))
+    cols_pago = obtener_columnas_pago_semanal(num_sem)
+    cols_por_pagar = [c for c in data_g.get("cols_por_pagar", []) if c in cols_pago]
+
+    f_ges_raw = data_g.get("fila_gestion")
+    f_gg_raw = data_g.get("fila_gg")
+    f_ges = _normalizar_fila_pago(f_ges_raw, cols_pago, "Gestión y supervisión de obras") if isinstance(f_ges_raw, dict) else {}
+    f_gg = _normalizar_fila_pago(f_gg_raw, cols_pago, "Gastos Generales") if isinstance(f_gg_raw, dict) else {}
+
+    return {
+        "num_semanas": num_sem,
+        "tc": tc_val,
+        "cols_pago": cols_pago,
+        "cols_por_pagar": cols_por_pagar,
+        "fila_gestion": f_ges,
+        "fila_gg": f_gg,
+    }
+
+
+def _sumar_pagado_soles_fila_rapido(fila: dict, cols_pago: list[str], cols_pp_set: set[str], tc: float) -> float:
+    """Suma las columnas pagadas (excluyendo `Por Pagar`) de una fila de Gestión o GG en Soles."""
+    if not isinstance(fila, dict) or not fila:
+        return 0.0
+    pagado_val = 0.0
+    for c in cols_pago:
+        if c not in cols_pp_set:
+            pagado_val += safe_float(fila.get(c, 0.0), 0.0)
+    if pagado_val <= 0:
+        return 0.0
+    mon = safe_str(fila.get("Moneda", "Soles")).lower()
+    es_usd = any(tok in mon for tok in ("dolar", "dólar", "usd", "$"))
+    return round(pagado_val * (tc if es_usd else 1.0), 2)
+
+
 def obtener_utilidades_gestion_pagadas_proyecto(proy_name: str) -> float:
     """
     Retorna el monto total PAGADO en Soles de la fila 'Gestión y supervisión de obras'
@@ -6377,18 +6463,12 @@ def obtener_utilidades_gestion_pagadas_proyecto(proy_name: str) -> float:
     """
     if not proy_name:
         return 0.0
-    data_cuadro = obtener_cuadro_pagos_semanales_proyecto(proy_name)
-    res = calcular_resumen_cuadro_pagos_semanales(data_cuadro)
-    f_ges = res.get("fila_gestion", {})
-    pagado_val = safe_float(f_ges.get("PAGADO", 0.0), 0.0)
-    if pagado_val <= 0:
+    fast = _leer_cuadro_pagos_json_rapido(proy_name)
+    if fast is None:
         return 0.0
-    tc = safe_float(res.get("tc", 3.60), 3.60)
-    if tc <= 0:
-        tc = 3.60
-    mon = safe_str(f_ges.get("Moneda", "Soles")).lower()
-    es_usd = any(tok in mon for tok in ("dolar", "dólar", "usd", "$"))
-    return round(pagado_val * (tc if es_usd else 1.0), 2)
+    return _sumar_pagado_soles_fila_rapido(
+        fast["fila_gestion"], fast["cols_pago"], set(fast["cols_por_pagar"]), fast["tc"]
+    )
 
 
 def obtener_gg_pagados_proyecto(proy_name: str) -> float:
@@ -6399,18 +6479,12 @@ def obtener_gg_pagados_proyecto(proy_name: str) -> float:
     """
     if not proy_name:
         return 0.0
-    data_cuadro = obtener_cuadro_pagos_semanales_proyecto(proy_name)
-    res = calcular_resumen_cuadro_pagos_semanales(data_cuadro)
-    f_gg = res.get("fila_gg", {})
-    pagado_val = safe_float(f_gg.get("PAGADO", 0.0), 0.0)
-    if pagado_val <= 0:
+    fast = _leer_cuadro_pagos_json_rapido(proy_name)
+    if fast is None:
         return 0.0
-    tc = safe_float(res.get("tc", 3.60), 3.60)
-    if tc <= 0:
-        tc = 3.60
-    mon = safe_str(f_gg.get("Moneda", "Soles")).lower()
-    es_usd = any(tok in mon for tok in ("dolar", "dólar", "usd", "$"))
-    return round(pagado_val * (tc if es_usd else 1.0), 2)
+    return _sumar_pagado_soles_fila_rapido(
+        fast["fila_gg"], fast["cols_pago"], set(fast["cols_por_pagar"]), fast["tc"]
+    )
 
 
 def obtener_utilidades_recibidas_estudio(nombres_proyectos: list[str] | None = None) -> dict:
@@ -6419,8 +6493,15 @@ def obtener_utilidades_recibidas_estudio(nombres_proyectos: list[str] | None = N
     sumando directamente los pagos registrados en las filas 'Gestión y supervisión de obras' y
     'Gastos Generales' del Cuadro de Pagos Semanales más los ingresos registrados en `ingresos_socios`.
     """
+    df_p = st.session_state.get("proyectos", pd.DataFrame())
+    proy_rows_map: dict[str, dict] = {}
+    if isinstance(df_p, pd.DataFrame) and not df_p.empty and "Nombre" in df_p.columns:
+        for _, r_p in df_p.iterrows():
+            nm = safe_str(r_p.get("Nombre", "")).strip()
+            if nm and nm not in proy_rows_map:
+                proy_rows_map[nm] = r_p.to_dict()
+
     if nombres_proyectos is None:
-        df_p = st.session_state.get("proyectos", pd.DataFrame())
         if isinstance(df_p, pd.DataFrame) and not df_p.empty and "Nombre" in df_p.columns:
             mask_act = ~df_p["Archivado"].apply(to_bool) if "Archivado" in df_p.columns else pd.Series(True, index=df_p.index)
             nombres_proyectos = df_p.loc[mask_act, "Nombre"].dropna().astype(str).tolist()
@@ -6431,8 +6512,15 @@ def obtener_utilidades_recibidas_estudio(nombres_proyectos: list[str] | None = N
     tot_gestion_pagado = 0.0
     tot_gg_pagado = 0.0
     for p_nom in nombres_proyectos:
-        g_pag = obtener_utilidades_gestion_pagadas_proyecto(p_nom)
-        gg_pag = obtener_gg_pagados_proyecto(p_nom)
+        p_row = proy_rows_map.get(p_nom)
+        fast = _leer_cuadro_pagos_json_rapido(p_nom, proy_row=p_row) if p_row is not None else None
+        if fast is not None:
+            cols_pp_set = set(fast["cols_por_pagar"])
+            g_pag = _sumar_pagado_soles_fila_rapido(fast["fila_gestion"], fast["cols_pago"], cols_pp_set, fast["tc"])
+            gg_pag = _sumar_pagado_soles_fila_rapido(fast["fila_gg"], fast["cols_pago"], cols_pp_set, fast["tc"])
+        else:
+            g_pag = 0.0
+            gg_pag = 0.0
         por_proyecto[p_nom] = {
             "gestion_pagado": g_pag,
             "gg_pagado": gg_pag,

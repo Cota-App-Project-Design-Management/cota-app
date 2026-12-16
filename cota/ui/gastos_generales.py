@@ -33,7 +33,7 @@ from cota.gastos_generales import (
     monto_signado_gg,
     normalizar_df_gg,
 )
-from cota.ui.components import render_metric_row
+from cota.ui.components import render_lazy_download_button, render_metric_row
 from cota.utils import format_currency, format_date, obtener_marca_estudio, parse_date, safe_float, safe_str
 
 
@@ -781,15 +781,15 @@ def render_modulo_gastos_generales(
                             st.rerun()
 
     with ca4:
-        excel_bytes = exportar_gastos_generales_excel(
-            df_filtrado=df_filt_pre,
-            balanceo=balanceo_pre,
-            studio_name=studio_lbl,
-            brand_color=marca_est.get("brand_color", "#C85A32"),
-        )
-        st.download_button(
+        _brand_c_gg = marca_est.get("brand_color", "#C85A32")
+        render_lazy_download_button(
             "📊 EXPORTAR EXCEL",
-            data=excel_bytes,
+            data_fn=lambda _df=df_filt_pre, _bal=balanceo_pre, _st=studio_lbl, _bc=_brand_c_gg: exportar_gastos_generales_excel(
+                df_filtrado=_df,
+                balanceo=_bal,
+                studio_name=_st,
+                brand_color=_bc,
+            ),
             file_name=f"gastos_generales_{fecha_hoy.strftime('%Y%m%d')}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key=f"{key_prefix}_btn_export_xlsx",

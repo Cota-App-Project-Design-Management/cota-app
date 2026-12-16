@@ -9,6 +9,7 @@ import hmac
 import importlib
 import os
 import re
+import sys
 import pandas as pd
 import streamlit as st
 
@@ -19,37 +20,44 @@ try:
 except Exception:
     pass
 
-import cota.config
-import cota.utils
-import cota.db
-import cota.cotizacion
-import cota.gastos_generales
-import cota.pdf
-import cota.ui.styles
-import cota.ui.components
-import cota.ui.gastos_generales
-import cota.ui.views_main
-import cota.ui.cuadro_pagos
-import cota.ui.views_project
+_MOD_MTIMES = getattr(sys, "_cota_mod_mtimes", None)
+if _MOD_MTIMES is None:
+    _MOD_MTIMES = {}
+    setattr(sys, "_cota_mod_mtimes", _MOD_MTIMES)
 
-for _mod in (
-    cota.config,
-    cota.utils,
-    cota.db,
-    cota.cotizacion,
-    cota.gastos_generales,
-    cota.pdf,
-    cota.ui.styles,
-    cota.ui.components,
-    cota.ui.gastos_generales,
-    cota.ui.views_main,
-    cota.ui.cuadro_pagos,
-    cota.ui.views_project,
+_any_reloaded = False
+for _mod_name in (
+    "cota.config",
+    "cota.utils",
+    "cota.db",
+    "cota.cotizacion",
+    "cota.gastos_generales",
+    "cota.pdf",
+    "cota.ui.styles",
+    "cota.ui.components",
+    "cota.ui.gastos_generales",
+    "cota.ui.views_main",
+    "cota.ui.cuadro_pagos",
+    "cota.ui.views_project",
 ):
-    try:
-        importlib.reload(_mod)
-    except Exception:
-        pass
+    _already_loaded = _mod_name in sys.modules
+    _mod = importlib.import_module(_mod_name)
+    _mfile = getattr(_mod, "__file__", None)
+    _mtime = None
+    if _mfile:
+        try:
+            _mtime = os.path.getmtime(_mfile)
+        except OSError:
+            _mtime = None
+    _prev_mtime = _MOD_MTIMES.get(_mod_name)
+    if _already_loaded and (_any_reloaded or (_mtime is not None and _prev_mtime is not None and _mtime != _prev_mtime)):
+        try:
+            importlib.reload(_mod)
+            _any_reloaded = True
+        except Exception:
+            pass
+    if _mtime is not None:
+        _MOD_MTIMES[_mod_name] = _mtime
 
 from cota.config import (
     DEFAULT_APP_TITLE,
@@ -89,7 +97,7 @@ from cota.ui.components import render_editor_valor_contrato, render_header, rend
 from cota.ui.styles import get_app_css
 from cota.ui.views_main import render_main_view
 from cota.ui.views_project import render_proyecto_view
-from cota.utils import get_image_base64, to_bool
+from cota.utils import get_image_base64, get_now, obtener_marca_estudio, to_bool
 
 
 # ==========================================
@@ -114,7 +122,9 @@ APP_TITLE = (
 APP_SUBTITLE = get_secret("APP_SUBTITLE", DEFAULT_SUBTITLE)
 raw_icon = get_secret("PAGE_ICON", DEFAULT_ICON_PATH)
 PAGE_ICON = raw_icon if (raw_icon and os.path.exists(str(raw_icon))) else "🏛️"
-LOGO_PATH = get_secret("LOGO_IMAGE", DEFAULT_LOGO_PATH)
+_sec_logo = str(get_secret("LOGO_IMAGE", "") or "").strip()
+_marca_app = obtener_marca_estudio()
+LOGO_PATH = _sec_logo or _marca_app.get("logo_path") or DEFAULT_LOGO_PATH
 
 st.set_page_config(
     page_title=APP_TITLE,
@@ -123,8 +133,8 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Inyectar estilos Warm Atelier (Blanco Hueso + Rojo Arcilla)
-st.markdown(get_app_css(), unsafe_allow_html=True)
+# Inyectar estilos Warm Atelier (dinámicos según color de marca del estudio)
+st.markdown(get_app_css(brand_color=_marca_app.get("brand_color")), unsafe_allow_html=True)
 
 
 # ==========================================
@@ -277,6 +287,7 @@ def cargar_todas_las_tablas(forzar: bool = False):
         st.session_state.pop("_cloud_xlsx_tried", None)
         st.session_state.pop("_gsheets_direct_failed", None)
 
+    _hubo_carga = False
     for key, (sheet_name, cols, bool_col) in TABLAS_ESTUDIO.items():
         if forzar or key not in st.session_state:
             df = cargar_tabla(conn, sheet_url, nube_ok, sheet_name, cols)
@@ -284,6 +295,7 @@ def cargar_todas_las_tablas(forzar: bool = False):
                 df[bool_col] = df[bool_col].apply(to_bool)
             st.session_state[key] = df
             st.session_state.hashes_tablas[key] = calcular_hash_df(df)
+            _hubo_carga = True
 
     for key, cols in TABLAS_DEPRECADAS.items():
         if key not in st.session_state:
@@ -292,7 +304,8 @@ def cargar_todas_las_tablas(forzar: bool = False):
     if "proyectos" in st.session_state and not st.session_state.proyectos.empty:
         st.session_state.hubo_error_conexion = False
 
-    recalcular_partidas()
+    if _hubo_carga or "partidas" not in st.session_state:
+        recalcular_partidas()
 
 
 def forzar_importacion():
@@ -387,14 +400,14 @@ with st.sidebar:
     modo_bd = "Google Sheets (Nube)" if nube_ok else "Base Local / Drive (Excel)"
     cambios_pend = contar_tablas_pendientes()
     badge_pend = (
-        f"<span style='color:{CLAY_COLOR}; font-weight:600;'>● {cambios_pend} cambio(s) sin guardar</span>"
+        f"<span class='cota-pulse-dot pending'></span><span style='color:{CLAY_COLOR}; font-weight:700;'>{cambios_pend} cambio(s) sin guardar</span>"
         if cambios_pend > 0
-        else "<span style='color:#4A7C59; font-weight:600;'>● Sincronizado al día</span>"
+        else "<span class='cota-pulse-dot synced'></span><span style='color:#4A7C59; font-weight:700;'>Sincronizado al día</span>"
     )
     st.markdown(
-        f"<div style='background:#FAF8F5; border:1px solid #DFD9CE; border-radius:8px; padding:8px 12px; margin-bottom:10px; font-size:11.5px;'>"
-        f"<div style='color:#6E665E;'><b>Origen:</b> {modo_bd}</div>"
-        f"<div style='margin-top:3px;'>{badge_pend}</div>"
+        f"<div class='cota-sidebar-status'>"
+        f"<div style='color:#6E665E; font-size:11px;'><b>Origen:</b> {modo_bd}</div>"
+        f"<div style='margin-top:4px;'>{badge_pend}</div>"
         f"</div>",
         unsafe_allow_html=True,
     )
@@ -405,28 +418,45 @@ with st.sidebar:
         if st.button("REINTENTAR CONEXIÓN", type="primary", use_container_width=True):
             with st.spinner("Reconectando con Google Sheets..."):
                 forzar_importacion()
+                st.toast("Conexión restablecida.", icon="🔄")
                 st.rerun()
     else:
-        if st.button("💾 GUARDAR CAMBIOS", type="primary", use_container_width=True):
+        lbl_guardar = f"💾 GUARDAR CAMBIOS ({cambios_pend})" if cambios_pend > 0 else "💾 GUARDAR CAMBIOS"
+        if st.button(lbl_guardar, type="primary", use_container_width=True):
             with st.spinner("Sincronizando cambios..."):
                 exito, cantidad = sincronizar_cambios()
                 if exito and cantidad > 0:
+                    st.toast(f"Guardado exitoso ({cantidad} tabla(s) actualizada(s)).", icon="✅")
                     st.success(f"Guardado exitoso ({cantidad} tabla(s) actualizada(s)).")
                 elif exito and cantidad == 0:
-                    st.info("Todo está al día. Sin cambios pendientes.")
+                    st.toast("Todo está al día. Sin cambios pendientes.", icon="✨")
                 else:
                     st.error("Error al sincronizar una o más tablas.")
 
         if st.button("🔄 ACTUALIZAR DATOS", use_container_width=True):
             with st.spinner("Cargando datos recientes..."):
                 forzar_importacion()
+                st.toast("Datos actualizados desde la fuente.", icon="🔄")
                 st.rerun()
 
 
 # ==========================================
 # 5. ENCABEZADO Y ENRUTAMIENTO
 # ==========================================
-render_header(title=STUDIO_NAME or APP_TITLE, subtitle=APP_SUBTITLE, logo_path=LOGO_PATH)
+_hoy_hdr = get_now().date()
+_meses_cortos_hdr = ["", "Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+_fecha_hdr_txt = f"{_hoy_hdr.day:02d} {_meses_cortos_hdr[_hoy_hdr.month]} {_hoy_hdr.year}"
+if st.session_state.vista_actual in ["proyecto", "dashboard"] and st.session_state.proy_activo:
+    _hdr_badge = f"📂 {st.session_state.proy_activo} · {_fecha_hdr_txt}"
+else:
+    _n_proys_hdr = (
+        len(st.session_state.proyectos[~st.session_state.proyectos["Archivado"].apply(to_bool)])
+        if ("proyectos" in st.session_state and not st.session_state.proyectos.empty and "Archivado" in st.session_state.proyectos.columns)
+        else len(st.session_state.get("proyectos", []))
+    )
+    _hdr_badge = f"🏛️ {_n_proys_hdr} proyectos · {_fecha_hdr_txt}"
+
+render_header(title=STUDIO_NAME or APP_TITLE, subtitle=APP_SUBTITLE, logo_path=LOGO_PATH, right_badge=_hdr_badge)
 
 if st.session_state.vista_actual in ["proyecto", "dashboard"] and st.session_state.proy_activo:
     render_proyecto_view(st.session_state.proy_activo)

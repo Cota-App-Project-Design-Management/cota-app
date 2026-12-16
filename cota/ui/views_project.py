@@ -190,11 +190,19 @@ try:
     if (
         not hasattr(cota.ui.components, "render_chat_notas_proyecto")
         or not hasattr(cota.ui.components, "render_alertas_cruce_contratistas")
+        or not hasattr(cota.ui.components, "render_lazy_download_button")
     ):
         importlib.reload(cota.ui.components)
 except Exception:
     pass
-from cota.ui.components import render_alertas_cruce_contratistas, render_alertas_cruce_partida, render_chat_notas_proyecto, render_editor_valor_contrato, render_metric_card
+from cota.ui.components import (
+    render_alertas_cruce_contratistas,
+    render_alertas_cruce_partida,
+    render_chat_notas_proyecto,
+    render_editor_valor_contrato,
+    render_lazy_download_button,
+    render_metric_card,
+)
 from cota.utils import (
     analizar_tareas_proyecto,
     extraer_esp,
@@ -228,8 +236,8 @@ def render_proyecto_view(proy_name):
     if pd.isna(p_color) or not str(p_color).startswith('#') or str(p_color).upper() == '#00E5FF':
         p_color = '#C85A32'
 
-    # Barra superior de navegación del proyecto
-    col_back, col_title, col_stat = st.columns([1.6, 6, 2.4])
+    # Barra superior ejecutiva de navegación del proyecto
+    col_back, col_banner = st.columns([1.55, 8.45], vertical_alignment="center")
     with col_back:
         if st.button("⬅ PORTAFOLIO", use_container_width=True):
             st.session_state.vista_actual = 'main'
@@ -237,25 +245,42 @@ def render_proyecto_view(proy_name):
             clear_base_dfs()
             st.rerun()
 
-    with col_title:
-        tipo_p = proy_data.get('Tipo_Proyecto', 'Diseño')
-        cliente_p = proy_data.get('Cliente', '')
-        cliente_txt = f"  //  CLIENTE: {cliente_p.upper()}" if cliente_p else ""
-        st.markdown(
-            f"<h3 style='color: {p_color} !important; margin: 0; font-size: 20px;'>"
-            f"PROYECTO: {str(proy_name).upper()} <span style='font-size: 13px; color: #6E665E; font-weight: 500;'>({tipo_p}){cliente_txt}</span></h3>",
-            unsafe_allow_html=True
-        )
+    with col_banner:
+        tipo_p = safe_str(proy_data.get('Tipo_Proyecto', 'Diseño')) or 'Diseño'
+        cliente_p = safe_str(proy_data.get('Cliente', ''))
+        ubi_p = safe_str(proy_data.get('Ubicación', ''))
+        enc_p = safe_str(proy_data.get('Encargado', ''))
+        ini_p = format_date(proy_data.get('Inicio'))
+        fin_p = format_date(proy_data.get('Fin'))
+        est_curr = safe_str(proy_data.get('Estado', '🟡 Planificación')) or '🟡 Planificación'
 
-    with col_stat:
-        est_curr = proy_data.get('Estado', '🟡 Planificación')
-        st.markdown(
-            f"<div style='text-align: right; font-family: monospace; font-weight: 600; font-size: 13px; padding-top: 6px; color: #262320;'>"
-            f"ESTADO: {est_curr}</div>",
-            unsafe_allow_html=True
-        )
+        if "Completado" in est_curr:
+            st_bg, st_fg, st_bd = "rgba(74, 124, 89, 0.12)", "#2F6842", "rgba(74, 124, 89, 0.35)"
+        elif "Planificaci" in est_curr:
+            st_bg, st_fg, st_bd = "rgba(217, 138, 43, 0.14)", "#9E5E12", "rgba(217, 138, 43, 0.38)"
+        else:
+            st_bg, st_fg, st_bd = "rgba(200, 90, 50, 0.12)", "#A94622", "rgba(200, 90, 50, 0.35)"
 
-    st.divider()
+        meta_pills = [f"<span class='cota-meta-pill'>📐 {html_lib.escape(tipo_p)}</span>"]
+        if cliente_p:
+            meta_pills.append(f"<span class='cota-meta-pill'>👤 {html_lib.escape(cliente_p)}</span>")
+        if ubi_p:
+            meta_pills.append(f"<span class='cota-meta-pill'>📍 {html_lib.escape(ubi_p)}</span>")
+        if enc_p:
+            meta_pills.append(f"<span class='cota-meta-pill'>🎯 {html_lib.escape(enc_p)}</span>")
+        if ini_p or fin_p:
+            meta_pills.append(f"<span class='cota-meta-pill'>📅 {html_lib.escape(ini_p or '—')} → {html_lib.escape(fin_p or '—')}</span>")
+
+        st.markdown(
+            f"<div class='cota-project-banner' style='border-left-color:{p_color};'>"
+            f"  <div style='min-width:0;'>"
+            f"    <div class='cota-project-banner-title' style='color:{p_color};'>{html_lib.escape(str(proy_name).upper())}</div>"
+            f"    <div class='cota-meta-pills'>{''.join(meta_pills)}</div>"
+            f"  </div>"
+            f"  <div class='cota-status-pill' style='background:{st_bg}; color:{st_fg}; border-color:{st_bd};'>{html_lib.escape(est_curr)}</div>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
 
     # Asegurar inicialización y sanitización de fases para este proyecto
     sanitizar_fases_estudio()
@@ -3076,10 +3101,9 @@ def _render_ventana_presupuesto(proy_name, proy_data, ppto_obj, total_pptos, syn
         if st.button("📥 IMPORTAR PRESUPUESTO", key=f"btn_toggle_imp_ppto_{scope_k}", use_container_width=True):
             st.session_state[f"show_imp_ppto_{scope_k}"] = not st.session_state.get(f"show_imp_ppto_{scope_k}", False)
     with col_exp_x:
-        xlsx_export_bytes = exportar_proyecto_a_formato_venti(proy_name, ppto_id=ppto_id_arg)
-        st.download_button(
+        render_lazy_download_button(
             "📥 EXCEL (.XLSX)",
-            data=xlsx_export_bytes,
+            data_fn=lambda _p=proy_name, _pid=ppto_id_arg: exportar_proyecto_a_formato_venti(_p, ppto_id=_pid),
             file_name=f"Presupuesto_{safe_fn_p}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary",
@@ -3087,10 +3111,9 @@ def _render_ventana_presupuesto(proy_name, proy_data, ppto_obj, total_pptos, syn
             key=f"btn_exp_excel_top_{scope_k}",
         )
     with col_exp_pdf:
-        pdf_export_bytes = exportar_presupuesto_pdf(proy_name, ppto_id=ppto_id_arg)
-        st.download_button(
+        render_lazy_download_button(
             "📄 PDF (.PDF)",
-            data=pdf_export_bytes,
+            data_fn=lambda _p=proy_name, _pid=ppto_id_arg: exportar_presupuesto_pdf(_p, ppto_id=_pid),
             file_name=f"Presupuesto_{safe_fn_p}.pdf",
             mime="application/pdf",
             use_container_width=True,
@@ -4035,9 +4058,9 @@ def _render_ventana_presupuesto(proy_name, proy_data, ppto_obj, total_pptos, syn
 
     col_bot_exp1, col_bot_exp2, col_bot_exp3 = st.columns([3.3, 3.2, 3.5])
     with col_bot_exp1:
-        st.download_button(
+        render_lazy_download_button(
             "📥 EXPORTAR PRESUPUESTO A EXCEL (.XLSX) PARA EL CLIENTE",
-            data=xlsx_export_bytes,
+            data_fn=lambda _p=proy_name, _pid=ppto_id_arg: exportar_proyecto_a_formato_venti(_p, ppto_id=_pid),
             file_name=f"Presupuesto_{safe_fn_p}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary",
@@ -4045,9 +4068,9 @@ def _render_ventana_presupuesto(proy_name, proy_data, ppto_obj, total_pptos, syn
             key=f"btn_exp_excel_bot_{scope_k}",
         )
     with col_bot_exp2:
-        st.download_button(
+        render_lazy_download_button(
             "📄 EXPORTAR PRESUPUESTO A PDF (.PDF)",
-            data=pdf_export_bytes,
+            data_fn=lambda _p=proy_name, _pid=ppto_id_arg: exportar_presupuesto_pdf(_p, ppto_id=_pid),
             file_name=f"Presupuesto_{safe_fn_p}.pdf",
             mime="application/pdf",
             use_container_width=True,
@@ -4488,6 +4511,17 @@ def _render_tab_obra(proy_name, proy_data):
     # Mapa de montos pagados por Partida (sincronizado con 06. Cuadro de Pagos Semanales + Pagos directos)
     pagados_por_partida_map = obtener_pagado_por_partida_proyecto(proy_name)
 
+    # Precalcular cruces de contratistas una sola vez para todas las partidas de este render
+    from cota.utils import detectar_cruces_contratistas as _det_cruces_obra
+    st.session_state["_obra_cruces_cache"] = (
+        proy_name,
+        _det_cruces_obra(
+            st.session_state.get("tasks"),
+            proy_name=proy_name,
+            df_proyectos=st.session_state.get("proyectos"),
+        ),
+    )
+
     # Iterar partidas en el orden exacto del presupuesto
     for pos_part_0b, (idx_part, part_r) in enumerate(parts_proy.iterrows()):
         idx_p_1b = pos_part_0b + 1
@@ -4788,6 +4822,8 @@ def _render_tab_obra(proy_name, proy_data):
                             )
                             if sug:
                                 st.info(f"**{row_s.get('Tarea')}**: {sug}")
+
+    st.session_state.pop("_obra_cruces_cache", None)
 
 
 def _render_pagos_tooltip_controller(proy_name: str, safe_proy_id: str, data_cuadro: dict, cols_pago: list[str]):
@@ -5714,10 +5750,9 @@ def _render_cuadro_pagos_semanales(proy_name: str, proy_data: dict):
     data_cuadro_export = dict(data_cuadro)
     data_cuadro_export["semana_resumen"] = sem_activa_ui
     with b_act3:
-        xlsx_bytes = exportar_cuadro_pagos_semanales_excel(proy_name, data_cuadro_export)
-        st.download_button(
+        render_lazy_download_button(
             label="📥 EXPORTAR EXCEL (.XLSX)",
-            data=xlsx_bytes,
+            data_fn=lambda _p=proy_name, _d=data_cuadro_export: exportar_cuadro_pagos_semanales_excel(_p, _d),
             file_name=f"Control_Pagos_Semanales_{safe_fn}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key=f"dl_xlsx_pagos_{proy_name}",
@@ -5726,10 +5761,9 @@ def _render_cuadro_pagos_semanales(proy_name: str, proy_data: dict):
         )
 
     with b_act4:
-        pdf_bytes = exportar_cuadro_pagos_semanales_pdf(proy_name, data_cuadro_export)
-        st.download_button(
+        render_lazy_download_button(
             label="📄 EXPORTAR PDF (.PDF)",
-            data=pdf_bytes,
+            data_fn=lambda _p=proy_name, _d=data_cuadro_export: exportar_cuadro_pagos_semanales_pdf(_p, _d),
             file_name=f"Control_Pagos_Semanales_{safe_fn}.pdf",
             mime="application/pdf",
             key=f"dl_pdf_pagos_{proy_name}",
