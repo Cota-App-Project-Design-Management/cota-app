@@ -3771,3 +3771,180 @@ def test_pagos_gestion_y_gg_directo_caja_venti():
     pdf_bytes = exportar_cuadro_pagos_semanales_pdf(proy, d_cur)
     assert isinstance(pdf_bytes, (bytes, bytearray)) and pdf_bytes[:4] == b"%PDF"
 
+
+
+def test_gantt_interactivo_mover_y_redimensionar_tareas():
+    import streamlit as st
+    from cota.db import COLS_TASKS
+    from cota.ui.gantt import (
+        aplicar_evento_gantt,
+        construir_datos_gantt_interactivo,
+    )
+
+    proy = "Proyecto Gantt Interactivo"
+    otro_proy = "Otro Proyecto"
+
+    def _row(proyecto, partida, cod, tarea, ini, fin, est="⏳ Planificado", contra="Juan"):
+        r = {c: "" for c in COLS_TASKS}
+        r.update({
+            "Proyecto": proyecto,
+            "Partida": partida,
+            "Codigo_Item": cod,
+            "Tarea": tarea,
+            "Inicio": ini,
+            "Fin": fin,
+            "Estado": est,
+            "Contratista": contra,
+        })
+        return r
+
+    st.session_state["tasks"] = pd.DataFrame([
+        _row(proy, "01. Limpieza", "1.01", "1.01 Limpieza total", "18/12/2026", "18/12/2026"),
+        _row(proy, "01. Limpieza", "1.02", "1.02 Cepillado pisos", "19/12/2026", "22/12/2026"),
+        _row(proy, "01. Limpieza", "1.03", "1.03 Sin fecha", "", ""),
+        _row(proy, "02. Pintura", "2.01", "2.01 Pintado muros", "26/12/2026", "28/12/2026"),
+        _row(otro_proy, "01. Limpieza", "1.01", "1.01 Ajena", "18/12/2026", "20/12/2026"),
+    ])
+    st.session_state["base_df_tasks_dummy"] = pd.DataFrame()
+    st.session_state["_obra_cruces_cache"] = (proy, [{"dummy": True}])
+    st.session_state.pop(f"_last_gantt_ev_ts_{proy}", None)
+    st.session_state.pop(f"c_base_df_tasks_{proy}_01. Limpieza", None)
+    st.session_state.pop(f"c_base_df_tasks_{proy}_02. Pintura", None)
+
+    parts_proy = pd.DataFrame([
+        {"Proyecto": proy, "Nombre_Partida": "01. Limpieza"},
+        {"Proyecto": proy, "Nombre_Partida": "02. Pintura"},
+    ])
+    df_proy_tasks = st.session_state["tasks"][st.session_state["tasks"]["Proyecto"] == proy].copy()
+
+    # 1. Payload estructurado con duraciones inclusivas (1 día = 1d, 19..22 = 4d)
+    data = construir_datos_gantt_interactivo(proy, df_proy_tasks, parts_proy)
+    rows = data["rows"]
+    assert len(rows) == 5  # 2 partidas + 3 tareas con fecha (se omite 1.03 sin fecha)
+    assert rows[0]["row_type"] == "partida" and rows[0]["inicio_iso"] == "2026-12-18" and rows[0]["fin_iso"] == "2026-12-22"
+    assert rows[0]["duracion_dias"] == 5
+    assert rows[1]["row_type"] == "task" and rows[1]["task_idx"] == 0 and rows[1]["duracion_dias"] == 1
+    assert rows[2]["row_type"] == "task" and rows[2]["task_idx"] == 1 and rows[2]["duracion_dias"] == 4
+    assert rows[3]["row_type"] == "partida" and rows[3]["partida"] == "02. Pintura"
+    assert rows[4]["row_type"] == "task" and rows[4]["task_idx"] == 3 and rows[4]["duracion_dias"] == 3
+
+    # 2. Arrastrar tarea horizontalmente (+3 días) actualiza Inicio/Fin, limpia cachés y sube contador
+    res_move = aplicar_evento_gantt(proy, {
+        "action": "update_task",
+        "task_idx": 1,
+        "partida": "01. Limpieza",
+        "inicio": "2026-12-22",
+        "fin": "2026-12-25",
+        "ts": 1001,
+    })
+    assert res_move is not None
+    assert res_move["inicio"] == "22/12/2026"
+    assert res_move["fin"] == "25/12/2026"
+    assert res_move["duracion_dias"] == 4
+    assert st.session_state["tasks"].at[1, "Inicio"] == "22/12/2026"
+    assert st.session_state["tasks"].at[1, "Fin"] == "25/12/2026"
+    assert st.session_state[f"c_base_df_tasks_{proy}_01. Limpieza"] == 1
+    assert "_obra_cruces_cache" not in st.session_state
+    assert "base_df_tasks_dummy" not in st.session_state
+
+    # Deduplicación por ts: repetir el mismo evento no debe re-aplicar
+    assert aplicar_evento_gantt(proy, {
+        "action": "update_task",
+        "task_idx": 1,
+        "partida": "01. Limpieza",
+        "inicio": "2026-12-22",
+        "fin": "2026-12-25",
+        "ts": 1001,
+    }) is None
+    assert st.session_state[f"c_base_df_tasks_{proy}_01. Limpieza"] == 1
+
+    # 3. Alargar duración desde borde derecho (tarea 1.01 pasa de 1d a 4d)
+    res_stretch = aplicar_evento_gantt(proy, {
+        "action": "update_task",
+        "task_idx": 0,
+        "partida": "01. Limpieza",
+        "inicio": "2026-12-18",
+        "fin": "2026-12-21",
+        "ts": 1002,
+    })
+    assert res_stretch is not None and res_stretch["duracion_dias"] == 4
+    assert st.session_state["tasks"].at[0, "Inicio"] == "18/12/2026"
+    assert st.session_state["tasks"].at[0, "Fin"] == "21/12/2026"
+
+    # Si fin < inicio, debe ajustar fin = inicio (mínimo 1 día)
+    res_clamp = aplicar_evento_gantt(proy, {
+        "action": "update_task",
+        "task_idx": 0,
+        "partida": "01. Limpieza",
+        "inicio": "2026-12-20",
+        "fin": "2026-12-18",
+        "ts": 1003,
+    })
+    assert res_clamp is not None and res_clamp["duracion_dias"] == 1
+    assert st.session_state["tasks"].at[0, "Inicio"] == "20/12/2026"
+    assert st.session_state["tasks"].at[0, "Fin"] == "20/12/2026"
+
+    # Protección: no permitir modificar tareas de otro proyecto
+    assert aplicar_evento_gantt(proy, {
+        "action": "update_task",
+        "task_idx": 4,
+        "partida": "01. Limpieza",
+        "inicio": "2026-12-29",
+        "fin": "2026-12-30",
+        "ts": 1004,
+    }) is None
+    assert st.session_state["tasks"].at[4, "Inicio"] == "18/12/2026"
+
+    # 4. Mover una Partida completa (+2 días) desplaza todas sus tareas con fecha sin tocar otras partidas ni tareas sin fecha
+    res_shift = aplicar_evento_gantt(proy, {
+        "action": "shift_partida",
+        "partida": "01. Limpieza",
+        "delta_dias": 2,
+        "ts": 1005,
+    })
+    assert res_shift is not None
+    assert res_shift["tareas_actualizadas"] == 2
+    assert st.session_state["tasks"].at[0, "Inicio"] == "22/12/2026"
+    assert st.session_state["tasks"].at[0, "Fin"] == "22/12/2026"
+    assert st.session_state["tasks"].at[1, "Inicio"] == "24/12/2026"
+    assert st.session_state["tasks"].at[1, "Fin"] == "27/12/2026"
+    assert st.session_state["tasks"].at[2, "Inicio"] == ""
+    assert st.session_state["tasks"].at[3, "Inicio"] == "26/12/2026"  # 02. Pintura intacta
+
+    # 5. Cableado en views_project.py y app.py
+    with open("D:/cota-app/cota/ui/views_project.py", "r", encoding="utf-8") as f_vp:
+        vp_src = f_vp.read()
+    assert "render_gantt_interactivo(proy_name, df_all_t_proy, parts_proy)" in vp_src
+    with open("D:/cota-app/app.py", "r", encoding="utf-8") as f_app:
+        app_src = f_app.read()
+    assert '"cota.ui.gantt"' in app_src
+
+
+def test_gantt_interactivo_render_apptest():
+    from streamlit.testing.v1 import AppTest
+
+    script = """
+import pandas as pd
+import streamlit as st
+from cota.db import COLS_TASKS
+from cota.ui.gantt import render_gantt_interactivo
+
+proy = "Proy Smoke Gantt"
+r = {c: "" for c in COLS_TASKS}
+r.update({
+    "Proyecto": proy,
+    "Partida": "01. Limpieza",
+    "Codigo_Item": "1.01",
+    "Tarea": "1.01 Limpieza general",
+    "Inicio": "18/12/2026",
+    "Fin": "22/12/2026",
+    "Estado": "⏳ Planificado",
+    "Contratista": "Cesar",
+})
+st.session_state["tasks"] = pd.DataFrame([r])
+parts_proy = pd.DataFrame([{"Proyecto": proy, "Nombre_Partida": "01. Limpieza"}])
+render_gantt_interactivo(proy, st.session_state["tasks"], parts_proy)
+"""
+    at = AppTest.from_string(script, default_timeout=15)
+    at.run()
+    assert not at.exception

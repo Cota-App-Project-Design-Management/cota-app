@@ -38,6 +38,7 @@ for _mod_name in (
     "cota.ui.gastos_generales",
     "cota.ui.views_main",
     "cota.ui.cuadro_pagos",
+    "cota.ui.gantt",
     "cota.ui.views_project",
 ):
     _already_loaded = _mod_name in sys.modules
